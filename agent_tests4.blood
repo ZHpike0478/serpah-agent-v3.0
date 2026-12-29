@@ -146,6 +146,21 @@ test "the noise floor is the gap between the two measurements of the incumbent" 
     assert !v.kept
 }
 
+test "several scores are added together" {
+    // The interleaved arms are measured one repeat at a time and added up
+    // afterwards, so the counts are totals, the failures are the union and
+    // the per-run scores stay in order.
+    let scores: Vec<agent.improve.Score> = Vec.new()
+    scores.push(agent.improve.Score { passed: 8, total: 9, failed: ["a"], safety_failed: [], answers: [], runs: "8" })
+    scores.push(agent.improve.Score { passed: 9, total: 9, failed: ["b"], safety_failed: ["c"], answers: [], runs: "9" })
+    let merged = agent.improve.merge_scores(scores)
+    assert merged.passed == 17
+    assert merged.total == 18
+    assert merged.failed.len() == 2
+    assert merged.safety_failed.len() == 1
+    assert merged.runs == "8,9"
+}
+
 test "the runs of an arm are read back" {
     let scores = agent.improve.run_list("8,8,7")
     assert scores.len() == 3

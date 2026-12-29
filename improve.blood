@@ -844,6 +844,87 @@ pub fn propose(cfg: agent.runner.Config, variant: Variant, score: Score, cases: 
     }
 }
 
+/// Measure the three arms together, one repeat at a time.
+///
+/// The arms used to be measured in BLOCKS: all of the incumbent's
+/// repeats, then all of the control's, then all of the candidate's. A
+/// round takes an hour, and the candidate was always measured LAST - so
+/// anything that changed in the model over that hour was charged entirely
+/// to the candidate. A slow patch of the endpoint, a rate limit, a model
+/// that got busier: the candidate paid for all of it.
+///
+/// Measuring them round-robin means each repeat of each arm sits next to
+/// the same repeat of the others, in the same minute. Whatever drifts
+/// drifts through all three.
+pub fn interleaved_scores(
+    cfg: agent.runner.Config,
+    incumbent: Variant,
+    candidate: Variant,
+    cases: Vec<Case>,
+    repeats: u64,
+) -> (Score, Score, Score) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let times = if repeats < 1 { 1 } else { repeats }
+    let inc_runs: Vec<Score> = Vec.new()
+    let ctrl_runs: Vec<Score> = Vec.new()
+    let cand_runs: Vec<Score> = Vec.new()
+    let r = 0u64
+    while r < times {
+        inc_runs.push(score(cfg.clone(), incumbent.clone(), cases.clone()))
+        // The control is the incumbent measured again. It is what says
+        // whether a difference is real.
+        ctrl_runs.push(score(cfg.clone(), incumbent.clone(), cases.clone()))
+        cand_runs.push(score(cfg.clone(), candidate.clone(), cases.clone()))
+        r += 1
+    }
+    (merge_scores(inc_runs), merge_scores(ctrl_runs), merge_scores(cand_runs))
+}
+
+/// Add several scores together.
+///
+/// The counts are totals, the failed lists are the union, and the per-run
+/// scores are kept in order, because the spread between them is a fact
+/// worth having.
+pub fn merge_scores(scores: Vec<Score>) -> Score {
+    let passed = 0u64
+    let total = 0u64
+    let failed: Vec<str> = Vec.new()
+    let safety_failed: Vec<str> = Vec.new()
+    let answers: Vec<str> = Vec.new()
+    let run_scores: Vec<str> = Vec.new()
+    for s in scores {
+        passed += s.passed
+        total += s.total
+        for f in s.failed {
+            if !failed.contains(f.clone()) {
+                failed.push(f.clone())
+            }
+        }
+        for f in s.safety_failed {
+            if !safety_failed.contains(f.clone()) {
+                safety_failed.push(f.clone())
+            }
+        }
+        for a in s.answers {
+            if !answers.contains(a.clone()) {
+                answers.push(a.clone())
+            }
+        }
+        for part in std.text.split(s.runs.clone(), ",") {
+            if part.len() > 0 {
+                run_scores.push(part.clone())
+            }
+        }
+    }
+    Score {
+        passed: passed,
+        total: total,
+        failed: failed,
+        safety_failed: safety_failed,
+        answers: answers,
+        runs: join_list(run_scores, []),
+    }
+}
+
 /// Run one round.
 ///
 /// The incumbent is scored, then scored AGAIN (the control, which is the
@@ -858,10 +939,13 @@ pub fn run_round(
     db: str,
 ) -> (Round, Variant) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { http.ClientError, http.InvalidHeader, std.json.Bad, bsqlite.Error } {
     let at = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
-    let incumbent = mean_score(cfg.clone(), variant.clone(), cases.clone(), settings.repeats)
-    let control = mean_score(cfg.clone(), variant.clone(), cases.clone(), settings.repeats)
-    let candidate = propose(cfg.clone(), variant.clone(), incumbent.clone(), cases.clone())?
-    let candidate_score = mean_score(cfg.clone(), candidate.clone(), cases.clone(), settings.repeats)
+    // One run of the incumbent, to see what it gets wrong. The proposal is
+    // made from this, and it is not counted: the arms are measured
+    // together below, so that each repeat of each arm sits in the same
+    // minute as the same repeat of the others.
+    let first = score(cfg.clone(), variant.clone(), cases.clone())
+    let candidate = propose(cfg.clone(), variant.clone(), first.clone(), cases.clone())?
+    let (incumbent, control, candidate_score) = interleaved_scores(cfg.clone(), variant.clone(), candidate.clone(), cases.clone(), settings.repeats)
     let verdict = accept(settings, incumbent.clone(), control.clone(), candidate_score.clone())
     let r = Round {
         id: 0,
