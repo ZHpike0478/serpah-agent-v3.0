@@ -231,6 +231,12 @@ its context to work the answer out by hand — which made it slower, less
 accurate, and verbose. The system prompt now names the shell and says
 which commands exist.
 
+**The recursion is across runs.** After every round the loop asks the model
+how the *search* should change, and writes the answer down — but it does
+not apply it to the rest of that run. The margin is fixed for a run so
+that one round's score is comparable with the next. So this run measures
+and proposes, and the next run measures with the bar this one chose.
+
 **How a round works.**
 
 1. The **incumbent** (the current instructions) is scored against the cases.

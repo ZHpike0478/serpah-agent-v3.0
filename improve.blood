@@ -1094,10 +1094,18 @@ pub fn run_loop(
         // The loop tunes its own settings after EVERY round, kept or not: a
         // round that found nothing is exactly when the search should be
         // reconsidered. The tuned settings are written down, so they are
-        // still there the next time the loop runs - but this run keeps the
-        // budget it started with.
+        // still there the next time the loop runs.
+        //
+        // They do NOT apply to the rest of THIS run. The margin is fixed
+        // for a run so that one round's score is comparable with the next,
+        // and a margin that moved midway would make them incomparable. So
+        // the recursion is across runs: this run measures and proposes, and
+        // the next run measures with the bar this one chose.
         let proposed = meta_settings(cfg.clone(), settings_now.clone(), out.clone(), safety_cases, cases.len())
-        if proposed.cases != settings_now.cases || proposed.min_gain != settings_now.min_gain || proposed.min_gain_over_control != settings_now.min_gain_over_control || proposed.max_rounds != settings_now.max_rounds {
+        // Every setting the loop tuned has to be written down, INCLUDING the
+        // repeats. Leaving one out of the comparison meant that a round
+        // which changed only that one setting was thrown away whole.
+        if proposed.cases != settings_now.cases || proposed.min_gain != settings_now.min_gain || proposed.min_gain_over_control != settings_now.min_gain_over_control || proposed.max_rounds != settings_now.max_rounds || proposed.repeats != settings_now.repeats {
             save_settings(db.clone(), proposed.clone())?
         }
         if !r.kept {
