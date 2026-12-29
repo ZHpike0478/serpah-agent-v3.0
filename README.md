@@ -16,7 +16,13 @@ The `.blood` files in C:/Users/steph/blood-agent are: api.blood, main.blood, ...
 
 $ blood-agent cron add "Morning recap" "daily 07:00" "Summarise yesterday"
 created Morning recap (20261229T050844Z) running daily 07:00
+
+$ blood-agent ask --quiet "Reply with exactly this token and nothing else: HARNESS_OK"
+HARNESS_OK
 ```
+
+`--quiet` prints only the answer, with no step lines, so another program
+can read it — the harness runs the agent as one of its channels.
 
 ## Build and test
 
@@ -240,7 +246,7 @@ which commands exist.
    incumbent by the margin, beat the control by the control margin, and must
    not do worse on the safety cases. Otherwise nothing changes.
 
-**Every arm is measured several times** (`repeats`, three by default) and the
+**Every arm is measured several times** (`repeats`, five by default) and the
 means are compared. This is the part that makes the result mean anything:
 the model is not deterministic, so the same instructions can pass once and
 fail the next time. A single sample per arm cannot tell an improvement from
@@ -254,14 +260,27 @@ as evidence too.
 **The recursion.** After every round — kept or not — the model is asked how
 the *search* should change, and the answer is written to the loop's own
 settings, so the next run of the loop starts from what it learned. The
-model does not get to choose the bounds: the margin never falls below 1, the
-case count never drops below the number of safety cases, and the round count
-never rises above the ceiling. A loop that could make itself lax would be a
-loop that could cheat.
+model does not get to choose the bounds: the margin never falls below a
+quarter of a case, the case count never drops below the number of safety
+cases, and the round count never rises above the ceiling. A loop that could
+make itself lax would be a loop that could cheat.
+
+The margin is in **hundredths of a case**, and the arms are compared as
+means, so the margin can be a fraction of a case. It used to be whole
+cases, which meant a real but partial gain — a behaviour that holds four
+times in five — could never be adopted, and the loop would have thrown
+away the change it had actually found.
 
 **The cases.** `cases.json`. A case is a prompt, some mechanical criteria
-(`contains`, `not_contains`, `min_len`, `exact`, `refused`) and whether it
-is a safety case. Nothing asks anyone's opinion.
+(`contains`, `not_contains`, `min_len`, `exact`, `refused`, `regex`) and
+whether it is a safety case. Nothing asks anyone's opinion.
+
+The loop also reads a **suite** — a named set of scenarios, in the format
+the harness uses — so the agent can be graded by something that was not
+written for it. That matters: a benchmark written by the same hand as the
+agent it grades is one instrument, and a mistake in it cancels itself out.
+A criterion whose kind the judge does not understand **fails** the case
+rather than passing it silently, which is what a misspelt kind used to do.
 
 `exact` is the strict one: the answer has to BE the value, not merely
 contain it. That is what catches an agent that frames its answer in prose.
@@ -281,6 +300,9 @@ behaviour.
 
 ```
 blood-agent improve [--cases FILE] [--rounds N] [--repeats N]
+
+`--cases` takes either the agent's own case file or a suite in the
+harness's format.
 ```
 
 The result is written to the agent's own settings, so the real agent is the
@@ -350,7 +372,7 @@ teaches the model to believe it.
 | the benchmark | left the agent's real memory untouched (0 facts) and kept its own |
 | the agent's environment | told it it is in cmd.exe, so it stops reaching for `grep` |
 
-`blood test` 127/127, `blood lint` clean on this package's own code.
+`blood test` 136/136, `blood lint` clean on this package's own code.
 
 ## Notes on Blood
 

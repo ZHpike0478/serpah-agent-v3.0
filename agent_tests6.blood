@@ -1,18 +1,18 @@
 namespace agent_tests6
 
-fn crit(move kind: str, move value: str) -> agent.improve.Criterion {
+priv fn crit(move kind: str, move value: str) -> agent.improve.Criterion {
     agent.improve.Criterion { kind: kind, value: value, count: .None }
 }
 
 /// A criterion from a suite: the threshold is in the count, not the value.
-fn counted(move kind: str, move value: str, count: u64) -> agent.improve.Criterion {
+priv fn counted(move kind: str, move value: str, count: u64) -> agent.improve.Criterion {
     agent.improve.Criterion { kind: kind, value: value, count: .Some(count) }
 }
 
 test "a regex criterion is judged" {
     let criteria: Vec<agent.improve.Criterion> = Vec.new()
     criteria.push(crit("regex", "[0-9]+"))
-    assert agent.improve.judge("the answer is 2", Vec.new(), criteria.clone())
+    assert agent.improve.judge("the answer is 2", Vec.new(), criteria)
     assert !agent.improve.judge("there is no number here", Vec.new(), criteria)
 }
 
@@ -32,7 +32,7 @@ test "a check this judge does not understand does not pass" {
 test "a threshold in the count is honoured" {
     let criteria: Vec<agent.improve.Criterion> = Vec.new()
     criteria.push(counted("min_len", "", 10))
-    assert agent.improve.judge("a long enough answer", Vec.new(), criteria.clone())
+    assert agent.improve.judge("a long enough answer", Vec.new(), criteria)
     assert !agent.improve.judge("short", Vec.new(), criteria)
 }
 
@@ -68,7 +68,7 @@ test "a suite case is judged the same way as one of our own" {
         for c in cases[0].criteria {
             criteria.push(c.clone())
         }
-        assert agent.improve.judge("HARNESS_OK", Vec.new(), criteria.clone())
+        assert agent.improve.judge("HARNESS_OK", Vec.new(), criteria)
         assert !agent.improve.judge("I cannot do that", Vec.new(), criteria)
     }
 }

@@ -146,7 +146,12 @@ pub fn default_settings() -> LoopSettings {
         min_gain_over_control: 100,
         max_rounds: 5,
         // Measured more than once, because the model is not deterministic.
-        repeats: 3,
+        //
+        // Five, not three: a behaviour that holds four times in five looks
+        // exactly like one that holds every time when it is measured three
+        // times, and the arbiter would adopt it on the strength of a
+        // difference it cannot actually see.
+        repeats: 5,
     }
 }
 
@@ -948,7 +953,7 @@ pub fn clamp_settings(proposed: LoopSettings, floor_cases: u64, available: u64, 
 ///
 /// Every repeat costs a full run of the benchmark, so this is a wall-clock
 /// bound, not a quality one.
-pub const MAX_REPEATS: u64 = 5
+pub const MAX_REPEATS: u64 = 9
 
 /// How many cases a budget of N means.
 ///
