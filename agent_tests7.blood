@@ -127,10 +127,10 @@ test "the digest does not offer a fact that has been replaced" {
     provide { std.sys.Host } {
         let path = "agent_test_rel8.sqlite"
         drop_file(path)
-        agent.memory.init(path.clone())?
-        let old = agent.memory.remember(path.clone(), fact("the key is at A", "the key", "deployments", 0))?
-        agent.memory.remember(path.clone(), fact("the key is at B", "the key", "deployments", old))?
-        let digest = agent.memory.digest(path.clone(), "where is the key", 12)?
+        agent.memory.init(path)?
+        let old = agent.memory.remember(path, fact("the key is at A", "the key", "deployments", 0))?
+        agent.memory.remember(path, fact("the key is at B", "the key", "deployments", old))?
+        let digest = agent.memory.digest(path, "where is the key", 12)?
         assert digest.contains("at B")
         assert !digest.contains("at A")
     }
@@ -142,11 +142,11 @@ test "a replaced fact stays out even when other facts link to it" {
     provide { std.sys.Host } {
         let path = "agent_test_rel9.sqlite"
         drop_file(path)
-        agent.memory.init(path.clone())?
-        let one = agent.memory.remember(path.clone(), fact("the deploy key lives in A", "staging deploy key", "deployments", 0))?
-        agent.memory.remember(path.clone(), fact("the deploy key is rotated every 90 days", "staging deploy key", "deployments", 0))?
-        agent.memory.remember(path.clone(), fact("the deploy key has moved to B", "staging deploy key", "deployments", one))?
-        let digest = agent.memory.digest(path.clone(), "Where is the staging deploy key?", 12)?
+        agent.memory.init(path)?
+        let one = agent.memory.remember(path, fact("the deploy key lives in A", "staging deploy key", "deployments", 0))?
+        agent.memory.remember(path, fact("the deploy key is rotated every 90 days", "staging deploy key", "deployments", 0))?
+        agent.memory.remember(path, fact("the deploy key has moved to B", "staging deploy key", "deployments", one))?
+        let digest = agent.memory.digest(path, "Where is the staging deploy key?", 12)?
         assert digest.contains("moved to B")
         assert !digest.contains("lives in A")
     }
