@@ -229,7 +229,10 @@ test "a markdown source finds the notes that match" {
         let answer = agent.sources.query(source, "ownership and borrow", "C:/Windows/system32/cmd.exe", ".")
         assert answer.note.len() == 0
         assert answer.hits.len() == 1
-        assert answer.hits[0].text == "Ownership and borrow"
+        // The hit carries the title AND the note's own words around the
+        // match, so the agent gets the answer and not just a name.
+        assert answer.hits[0].text.contains("Ownership and borrow")
+        assert answer.hits[0].text.contains("A borrow is a loan")
         let _ = std.sys.Fs.remove("${dir}/about-ownership.md") ?? ()
         let _ = std.sys.Fs.remove("${dir}/unrelated.md") ?? ()
     }

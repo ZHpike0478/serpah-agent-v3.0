@@ -89,7 +89,7 @@ fn query_markdown(source: Source, question: str) -> Answer needs { std.sys.Fs } 
         if score == 0 {
             continue
         }
-        scored.push(Scored { score: score, path: here, title: first_line(text) })
+        scored.push(Scored { score: score, path: here, title: title_and_snippet(text, words) })
     }
     // The best first, and not too many of them. The sort puts the
     // strongest last, so the notes are read from the end.
@@ -116,6 +116,38 @@ struct Scored {
     path: str
     /// Its title.
     title: str
+}
+
+/// Where the first of the question's words appears in a note.
+///
+/// Zero means it was not found, which is also where a match at the very
+/// start of a note lands - and a note that starts with the word is read
+/// from the start anyway.
+fn first_match(text: str, words: Vec<str>) -> u64 {
+    let lower = std.text.lower(text)
+    for word in words {
+        let hit = try { std.text.find(lower, word)? } catch { std.NotFound { .. } => continue }
+        return hit
+    }
+    0
+}
+
+/// A note's title and the text around the match.
+///
+/// The title alone is a name, not an answer: the agent asked what a
+/// note says and got a list of titles. So the note's own words around
+/// the first word that matched come with it.
+fn title_and_snippet(text: str, words: Vec<str>) -> str {
+    let title = first_line(text)
+    let at = first_match(text, words)
+    let start = if at > 120 { at - 120 } else { 0 }
+    let end = if at + 420 < text.len() { at + 420 } else { text.len() }
+    let piece = std.text.trim(text[start..end].clone())
+    let out = std.text.Builder.new()
+    out.push_str(title)
+    out.push_str("\n")
+    out.push_str(piece)
+    out.to_str()
 }
 
 /// A note's text, or nothing if it could not be read.
