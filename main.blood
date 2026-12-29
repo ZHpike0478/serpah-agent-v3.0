@@ -214,7 +214,11 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     // A way to see what the agent is actually being told, without having to
     // guess.
     if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SOUL") is .Some(_) {
-        let digest = try { agent.memory.digest(state.mem_db.clone(), "", 12)? } catch { e => "(could not read)" }
+        // The memory the agent is told is the memory that bears on the
+        // QUESTION, so the debug print asks for the same thing the turn
+        // will: an empty query would show the most recent facts instead,
+        // which is not what the agent is about to be told.
+        let digest = try { agent.memory.digest(state.mem_db.clone(), message.clone(), 12)? } catch { e => "(could not read)" }
         std.sys.Stdio.write_out("--- soul ---\n${state.soul}\n--- toolsets ---\n${state.toolsets}\n--- memory ---\n${digest}\n--- end ---\n")?
     }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
