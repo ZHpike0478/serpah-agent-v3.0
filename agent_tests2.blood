@@ -76,13 +76,14 @@ test "a job that already ran is scheduled from its last run" {
     }
 }
 
-test "the toolset catalogue has the four groups" {
+test "the toolset catalogue has the five groups" {
     let sets = agent.toolsets.catalogue()
-    assert sets.len() == 4
+    assert sets.len() == 5
     assert sets[0].name == "files"
     assert sets[1].name == "shell"
     assert sets[2].name == "memory"
-    assert sets[3].name == "extend"
+    assert sets[3].name == "skills"
+    assert sets[4].name == "extend"
 }
 
 test "a toolset that is off gives no tools" {

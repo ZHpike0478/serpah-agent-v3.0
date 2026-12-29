@@ -13,6 +13,79 @@ pub struct Skill {
     pub provenance: str
 }
 
+/// A place to look for skills.
+///
+/// The agent reads skills from every agent on this machine: its own
+/// library, Claude's, OpenClaw's, and the shared one the other coding
+/// agents use. They are all the same shape - a SKILL.md with YAML front
+/// matter - but they live in different places, and a skill from one of
+/// them may have files beside it.
+@derive(std.Json, Eq, Show)
+pub struct Root {
+    /// What to call it: "hermes", "claude", "openclaw".
+    pub name: str
+    /// Where it is.
+    pub dir: str
+}
+
+/// A skill found in a root.
+@derive(std.Json, Eq, Show)
+pub struct Found {
+    /// The root it came from.
+    pub root: str
+    /// The file it is in.
+    pub path: str
+}
+
+/// Every skill file in every root.
+///
+/// A skill name that appears in two roots is two skills with the same
+/// name, and the first root wins - the roots are in order of preference,
+/// and the agent's own library comes first. The other one is still found
+/// and still listed, with its root named, because a person looking at
+/// the list needs to know which file they are looking at.
+pub fn all(roots: Vec<Root>) -> Vec<Found> needs { std.sys.Fs } {
+    let out: Vec<Found> = Vec.new()
+    for root in roots {
+        let here = paths(root.dir.clone())
+        for path in here {
+            out.push(Found { root: root.name.clone(), path: path.clone() })
+        }
+    }
+    out
+}
+
+/// The name of a skill, as it is written in the file.
+pub fn name_of(path: str) -> str needs { std.sys.Fs } {
+    let skill = match try { read(path.clone())? } catch { e => return "" } {
+        .Some(s) => s,
+        .None => return "",
+    }
+    skill.name
+}
+
+/// The files that sit beside a skill.
+///
+/// A skill is often more than its instructions: a Hermes skill may have
+/// references and scripts beside it, and a Claude or OpenClaw skill may
+/// have the same. They are listed so the agent knows they are there -
+/// it can read them with read_file.
+pub fn supporting_files(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let dir = std.path.parent(path) ?? return out
+    let entries = try { std.sys.Fs.list(dir.clone())? } catch { e => return out }
+    for entry in entries {
+        if entry.kind == std.sys.FileKind.Dir {
+            continue
+        }
+        if entry.name == "SKILL.md" {
+            continue
+        }
+        out.push("${dir}/${entry.name}")
+    }
+    out
+}
+
 /// Write a skill: a name, a description and a body.
 ///
 /// The file is the Hermes shape - markdown with a YAML front matter block -
@@ -170,20 +243,21 @@ pub fn paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new()
     let found = try { std.sys.Fs.list(dir.clone())? } catch { e => return out }
     for entry in found {
-        if entry.kind != std.sys.FileKind.Dir {
-            continue
-        }
         let here = "${dir}/${entry.name}"
         let direct = "${here}/SKILL.md"
+        // The file is looked for before the kind is examined. A skill
+        // directory is often a symlink - OpenClaw's plugin skills are -
+        // and a symlink is not a directory until something reads through
+        // it, so asking the kind first would skip every one of them.
         if try { std.sys.Fs.exists(direct)? } catch { std.sys.IoError { .. } => false } {
             out.push(direct)
             continue
         }
+        if entry.kind != std.sys.FileKind.Dir {
+            continue
+        }
         let inner = try { std.sys.Fs.list(here.clone())? } catch { e => continue }
         for sub in inner {
-            if sub.kind != std.sys.FileKind.Dir {
-                continue
-            }
             let nested = "${here}/${sub.name}/SKILL.md"
             if try { std.sys.Fs.exists(nested)? } catch { std.sys.IoError { .. } => false } {
                 out.push(nested)

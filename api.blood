@@ -25,7 +25,9 @@ pub struct State {
     /// Where the agent's own settings live.
     pub config_db: str
     /// Where the skills are read from.
-    pub skills_dir: str
+    pub skill_roots: Vec<agent.skills.Root>
+    /// Where the speech-to-text engine is.
+    pub voice_url: str
     /// The toolsets that are on.
     pub toolsets: Vec<str>
     /// The skills that are on.
@@ -366,6 +368,15 @@ service Agent {
     @http.body(body)
     fn toggle_toolset(name: str, body: ToggleRequest) -> ToolsetView fails { std.NotFound, AgentError }
 
+    /// Transcribe a recording.
+    ///
+    /// The recording comes from the page as base64 and goes to the local
+    /// speech-to-text engine, which runs on this machine. Nothing is sent
+    /// anywhere else.
+    @http.post(path: "/api/voice/transcribe")
+    @http.body(body)
+    fn transcribe_voice(body: agent.voice.Request) -> agent.voice.Transcript fails { AgentError }
+
     /// The skills the agent can use.
     @http.get(path: "/api/skills")
     fn list_skills() -> Vec<SkillView>
@@ -459,8 +470,9 @@ pub fn default_state() -> State {
         inbox_db: "data/inbox.sqlite",
         artifact_db: "data/artifacts.sqlite",
         config_db: "data/config.sqlite",
-        skills_dir: "",
-        toolsets: ["files", "shell", "memory", "extend"],
+        skill_roots: [],
+        voice_url: "http://127.0.0.1:3900",
+        toolsets: ["files", "shell", "memory", "skills", "extend"],
         skills: [],
         soul: "",
         approvals_mode: "manual",
@@ -491,7 +503,8 @@ priv fn snapshot(state: std.sync.Shared<std.sync.Mutex<State>>) -> State {
             inbox_db: st.inbox_db.clone(),
             artifact_db: st.artifact_db.clone(),
             config_db: st.config_db.clone(),
-            skills_dir: st.skills_dir.clone(),
+            skill_roots: st.skill_roots.clone(),
+            voice_url: st.voice_url.clone(),
             toolsets: st.toolsets.clone(),
             skills: st.skills.clone(),
             soul: st.soul.clone(),
@@ -637,11 +650,8 @@ priv fn cron_view(j: agent.cron.Job) -> CronJobView {
 priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillView> needs { std.sys.Fs } {
     let out: Vec<SkillView> = Vec.new()
     let s = snapshot(state)
-    if s.skills_dir.len() == 0 {
-        return out
-    }
-    for path in agent.skills.paths(s.skills_dir.clone()) {
-        let skill = match try { agent.skills.read(path.clone())? } catch { e => continue } {
+    for found in agent.skills.all(s.skill_roots.clone()) {
+        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
             .Some(sk) => sk,
             .None => continue,
         }
@@ -652,7 +662,7 @@ priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillV
             name: skill.name.clone(),
             description: skill.description.clone(),
             enabled: s.skills.contains(skill.name.clone()),
-            provenance: skill.provenance.clone(),
+            provenance: found.root.clone(),
         })
     }
     out
@@ -662,13 +672,10 @@ priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillV
 ///
 /// A skill is on when its name is in the list, so the list is what the
 /// agent has been told it may use.
-pub fn skill_list(dir: str, names: Vec<str>) -> Vec<agent.skills.Skill> needs { std.sys.Fs } {
+pub fn skill_list(roots: Vec<agent.skills.Root>, names: Vec<str>) -> Vec<agent.skills.Skill> needs { std.sys.Fs } {
     let skills: Vec<agent.skills.Skill> = Vec.new()
-    if dir.len() == 0 {
-        return skills
-    }
-    for path in agent.skills.paths(dir.clone()) {
-        let skill = match try { agent.skills.read(path.clone())? } catch { e => continue } {
+    for found in agent.skills.all(roots) {
+        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
             .Some(sk) => sk,
             .None => continue,
         }
@@ -689,7 +696,7 @@ pub fn skill_list(dir: str, names: Vec<str>) -> Vec<agent.skills.Skill> needs { 
 /// The instructions the enabled skills give the agent.
 pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str needs { std.sys.Fs } {
     let s = snapshot(state)
-    agent.skills.instructions(skill_list(s.skills_dir.clone(), s.skills.clone()))
+    agent.skills.instructions(skill_list(s.skill_roots.clone(), s.skills.clone()))
 }
 
 /// The layer that answers the API.
@@ -697,6 +704,25 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
 
     fn index() -> http.Response {
         http.Response.html(200, http.SafeHtml.raw_trusted(agent.web.page()))
+    }
+
+    /// Transcribe a recording.
+    ///
+    /// The engine is on this machine. If it is not running, the recording
+    /// cannot be transcribed, and saying so is better than a decoder
+    /// error from somewhere else.
+    fn transcribe_voice(body: agent.voice.Request) -> agent.voice.Transcript fails { AgentError } {
+        let s = snapshot(state)
+        if s.voice_url.len() == 0 {
+            fail AgentError { detail: "no speech-to-text engine is configured" }
+        }
+        try { agent.voice.transcribe(s.voice_url.clone(), body)? } catch {
+            http.ClientError.Request { .. } => fail AgentError { detail: "the speech-to-text engine could not be reached" },
+            http.ClientError.Response { .. } => fail AgentError { detail: "the speech-to-text engine did not accept the recording" },
+            std.json.Bad { .. } => fail AgentError { detail: "the speech-to-text engine answered with something unreadable" },
+            std.Malformed { .. } => fail AgentError { detail: "the recording was not valid base64" },
+            e => fail AgentError { detail: "the recording could not be transcribed" },
+        }
     }
 
     fn status() -> StatusView {
@@ -796,7 +822,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             session_id: id.clone(),
             mem_source: "",
             config_db: s.config_db.clone(),
-            skills_dir: s.skills_dir.clone(),
+            skill_roots: s.skill_roots.clone(),
             is_windows: s.is_windows.clone(),
             approvals_mode: s.approvals_mode.clone(),
             approval_db: s.approval_db.clone(),
@@ -1269,7 +1295,7 @@ priv fn decide_approval(state: std.sync.Shared<std.sync.Mutex<State>>, id: str, 
         approval_db: s.approval_db.clone(),
         mem_source: "",
         config_db: s.config_db.clone(),
-        skills_dir: s.skills_dir.clone(),
+        skill_roots: s.skill_roots.clone(),
         is_windows: false,
     }
     let turn = try { agent.runner.resume(cfg, parsed, approved, now)? } catch {

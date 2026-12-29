@@ -95,6 +95,7 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
         .Some(d) => d,
         .None => "",
     }
+    let roots = skill_roots(skills)
     let state = agent.api.default_state()
     state.base = base
     state.key = key
@@ -107,7 +108,7 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
     state.approval_db = "${dir}/approvals.sqlite"
     state.improve_db = "${dir}/improve.sqlite"
     state.config_db = "${dir}/config.sqlite"
-    state.skills_dir = skills
+    state.skill_roots = roots
     state.shell = shell
     // The saved settings win over the defaults, so a change made through the
     // API survives a restart.
@@ -168,6 +169,45 @@ fn client_fetch(base: str) -> http.ClientFetchConfig {
     }
 }
 
+/// Where the skills are read from.
+///
+/// The agent's own library first, then the other agents on this machine:
+/// Claude's, OpenClaw's, and the shared one the coding agents use. They
+/// are all the same shape - a SKILL.md with YAML front matter - so one
+/// reader serves them all, and the only thing that differs is where they
+/// are and what they are called.
+///
+/// The extra roots come from BLOOD_AGENT_SKILL_ROOTS: names and paths,
+/// separated by semicolons, each name and path separated by an equals
+/// sign. The name is what the agent and the page call the root.
+fn skill_roots(base: str) -> Vec<agent.skills.Root> needs { std.sys.Env } {
+    let out: Vec<agent.skills.Root> = Vec.new()
+    if base.len() > 0 {
+        out.push(agent.skills.Root { name: "hermes", dir: base.clone() })
+    }
+    let extra = match std.sys.Env.var_non_empty("BLOOD_AGENT_SKILL_ROOTS") {
+        .Some(v) => v,
+        .None => return out,
+    }
+    for part in std.text.split(extra, ";") {
+        let trimmed = std.text.trim(part)
+        if trimmed.len() == 0 {
+            continue
+        }
+        let at = try { std.text.find(trimmed, "=")? } catch { e => 0u64 }
+        if at == 0 {
+            continue
+        }
+        let name = std.text.trim(trimmed[0..at].clone())
+        let dir = std.text.trim(trimmed[at + 1..trimmed.len()].clone())
+        if name.len() == 0 || dir.len() == 0 {
+            continue
+        }
+        out.push(agent.skills.Root { name: name, dir: dir })
+    }
+    out
+}
+
 /// The directory part of a path.
 fn dir_of(path: str) -> str fails { } {
     std.path.parent(path) ?? "."
@@ -196,7 +236,7 @@ fn paths_of(state: agent.api.State) -> agent.scheduler.Paths {
         artifact_db: state.artifact_db.clone(),
         approval_db: state.approval_db.clone(),
         config_db: state.config_db.clone(),
-        skills_dir: state.skills_dir.clone(),
+        skill_roots: state.skill_roots.clone(),
     }
 }
 
@@ -268,7 +308,7 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         // will: an empty query would show the most recent facts instead,
         // which is not what the agent is about to be told.
         let digest = try { agent.memory.digest(state.mem_db.clone(), message.clone(), 12)? } catch { e => "(could not read)" }
-        let skills = agent.skills.instructions(agent.api.skill_list(state.skills_dir.clone(), state.skills.clone()))
+        let skills = agent.skills.instructions(agent.api.skill_list(state.skill_roots.clone(), state.skills.clone()))
         std.sys.Stdio.write_out("--- soul ---\n${state.soul}\n--- toolsets ---\n${state.toolsets}\n--- skills ---\n${skills}\n--- memory ---\n${digest}\n--- end ---\n")?
     }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
@@ -286,7 +326,7 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         session_id: "",
         mem_source: "",
         config_db: state.config_db.clone(),
-        skills_dir: state.skills_dir.clone(),
+        skill_roots: state.skill_roots.clone(),
         is_windows: false,
         approvals_mode: state.approvals_mode.clone(),
         approval_db: state.approval_db.clone(),
@@ -430,7 +470,7 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         // it, so the benchmark measures the agent and not a copy of it.
         mem_source: state.mem_db.clone(),
         config_db: state.config_db.clone(),
-        skills_dir: state.skills_dir.clone(),
+        skill_roots: state.skill_roots.clone(),
         name: state.name.clone(),
         shell: state.shell.clone(),
         soul: saved.soul.clone(),
@@ -565,17 +605,16 @@ pub fn soul(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
 /// The skills the agent can see.
 fn show_skills() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let state = config([])
-    if state.skills_dir.len() == 0 {
+    if state.skill_roots.len() == 0 {
         std.sys.Stdio.write_out("no skills directory is set (BLOOD_AGENT_SKILLS)\n")?
         return 0
     }
-    let found = agent.skills.paths(state.skills_dir.clone())
-    for path in found {
-        let skill = match try { agent.skills.read(path.clone())? } catch { e => continue } {
+    for found in agent.skills.all(state.skill_roots.clone()) {
+        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
             .Some(sk) => sk,
             .None => continue,
         }
-        std.sys.Stdio.write_out("${skill.name}\n")?
+        std.sys.Stdio.write_out("${skill.name}  [${found.root}]\n")?
         std.sys.Stdio.write_out("  ${skill.description}\n")?
     }
     0

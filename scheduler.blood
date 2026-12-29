@@ -20,7 +20,7 @@ pub struct Paths {
     /// Where the agent's settings live.
     pub config_db: str
     /// Where the agent's skills live.
-    pub skills_dir: str
+    pub skill_roots: Vec<agent.skills.Root>
 }
 
 /// The jobs that are due, and when they are due.
@@ -129,7 +129,7 @@ pub fn run_one(paths: Paths, job: agent.cron.Job, now_text: str, runner: Runner)
         session_id: session_id.clone(),
         mem_source: "",
         config_db: paths.config_db.clone(),
-        skills_dir: paths.skills_dir.clone(),
+        skill_roots: paths.skill_roots.clone(),
         is_windows: false,
         approvals_mode: agent.approvals.MODE_UNATTENDED,
         approval_db: paths.approval_db.clone(),
@@ -161,7 +161,7 @@ pub fn run_one(paths: Paths, job: agent.cron.Job, now_text: str, runner: Runner)
         session_id: session_id.clone(),
         mem_source: "",
         config_db: paths.config_db.clone(),
-        skills_dir: paths.skills_dir.clone(),
+        skill_roots: paths.skill_roots.clone(),
         is_windows: false,
         approvals_mode: agent.approvals.MODE_UNATTENDED,
         approval_db: paths.approval_db.clone(),

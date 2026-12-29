@@ -63,6 +63,6 @@ pub fn sub_agent_config(
         is_windows: cfg.is_windows,
         mem_source: cfg.mem_source.clone(),
         config_db: cfg.config_db.clone(),
-        skills_dir: cfg.skills_dir.clone(),
+        skill_roots: cfg.skill_roots.clone(),
     }
 }

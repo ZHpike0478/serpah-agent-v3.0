@@ -42,6 +42,13 @@ rem see what it wrote and delete it. A skill is a markdown file; the
 rem riskiest thing an agent can write is one other agents will pick up.
 if "%BLOOD_AGENT_SKILLS%"=="" set "BLOOD_AGENT_SKILLS=C:\Users\steph\AppData\Local\hermes\skills"
 
+rem The other agents' skills.
+rem
+rem They are all the same shape - a SKILL.md with YAML front matter - so
+rem one reader serves them all. The name is what the agent and the page
+rem call the root, and the path is where it is.
+if "%BLOOD_AGENT_SKILL_ROOTS%"=="" set "BLOOD_AGENT_SKILL_ROOTS=claude=C:\Users\steph\.claude\skills;openclaw=C:\Users\steph\.openclaw\plugin-skills;agents=C:\Users\steph\.agents\skills"
+
 rem The front, if it is built.
 set "FRONT=%FRONT_DIR%\target\release\blood-tls-front.exe"
 set "BASE="

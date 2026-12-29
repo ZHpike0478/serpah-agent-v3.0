@@ -20,6 +20,7 @@ const REPLACES_PROP: str = "{\"type\":\"integer\",\"description\":\"the id of an
 const NAME_PROP: str = "{\"type\":\"string\",\"description\":\"the name, in lower case and words: how-to-deploy\"}"
 const SUMMARY_PROP: str = "{\"type\":\"string\",\"description\":\"one line: what this skill is for and when to use it\"}"
 const BODY_PROP: str = "{\"type\":\"string\",\"description\":\"the instructions themselves, in markdown\"}"
+const SKILL_PROP: str = "{\"type\":\"string\",\"description\":\"the name of the skill\"}"
 const ROLE_PROP: str = "{\"type\":\"string\",\"description\":\"what the sub-agent is for: a reviewer, a tester, a translator\"}"
 const TASK_PROP: str = "{\"type\":\"string\",\"description\":\"the task the sub-agent is to do\"}"
 
@@ -112,6 +113,26 @@ pub fn catalogue() -> Vec<Tool> fails { std.json.Bad } {
                 "{\"role\":${ROLE_PROP},\"task\":${TASK_PROP}}",
                 "[\"role\",\"task\"]",
             ),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "list_skills",
+        description: "List the skills that are available: the agent's own, plus Claude's, OpenClaw's, and the shared ones the coding agents use. Each is listed with where it came from and what it is for.",
+        spec: agent.model.spec(
+            "list_skills",
+            "List the skills that are available: the agent's own, plus Claude's, OpenClaw's, and the shared ones the coding agents use. Each is listed with where it came from and what it is for.",
+            schema("{}", "[]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "read_skill",
+        description: "Read a skill: its instructions, and the files that sit beside it. A skill is a set of instructions, and the files beside it may hold references and scripts you can read with read_file.",
+        spec: agent.model.spec(
+            "read_skill",
+            "Read a skill: its instructions, and the files that sit beside it. A skill is a set of instructions, and the files beside it may hold references and scripts you can read with read_file.",
+            schema("{\"skill\":${SKILL_PROP}}", "[\"skill\"]"),
         )?,
     })
 

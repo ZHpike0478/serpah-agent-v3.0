@@ -93,6 +93,81 @@ test "switching a skill on writes only the skills key" {
     }
 }
 
+/// The skills come from every agent on this machine.
+test "skills are found in every root" {
+    provide { std.sys.Host } {
+        let one = "agent_test_root_one"
+        let two = "agent_test_root_two"
+        let _ = std.sys.Fs.remove("${one}/first/SKILL.md") ?? ()
+        let _ = std.sys.Fs.remove("${two}/second/SKILL.md") ?? ()
+        let skill_one = agent.skills.NewSkill {
+            name: "first",
+            description: "The first one.",
+            body: "the body of the first",
+        }
+        let skill_two = agent.skills.NewSkill {
+            name: "second",
+            description: "The second one.",
+            body: "the body of the second",
+        }
+        let _ = agent.skills.write(one, skill_one)
+        let _ = agent.skills.write(two, skill_two)
+
+        let roots: Vec<agent.skills.Root> = [
+            agent.skills.Root { name: "one", dir: one },
+            agent.skills.Root { name: "two", dir: two },
+        ]
+        let found = agent.skills.all(roots)
+        assert found.len() == 2
+        // Each skill is found, and it says which root it came from.
+        let ones: u64 = 0
+        let twos: u64 = 0
+        for f in found {
+            if f.root == "one" {
+                ones += 1
+            }
+            if f.root == "two" {
+                twos += 1
+            }
+        }
+        assert ones == 1
+        assert twos == 1
+    }
+}
+
+/// The files beside a skill are part of the skill.
+test "the files beside a skill are listed" {
+    provide { std.sys.Host } {
+        let dir = "agent_test_skill_files"
+        let _ = std.sys.Fs.remove("${dir}/with-files/SKILL.md") ?? ()
+        let _ = std.sys.Fs.remove("${dir}/with-files/notes.md") ?? ()
+        let skill = agent.skills.NewSkill {
+            name: "with-files",
+            description: "A skill with a file beside it.",
+            body: "the body",
+        }
+        let path = match agent.skills.write(dir, skill) {
+            .Some(p) => p,
+            .None => fail std.NotFound {},
+        }
+        std.sys.write_text("${dir}/with-files/notes.md", "the notes")?
+        let files = agent.skills.supporting_files(path)
+        assert files.len() == 1
+        assert files[0].contains("notes.md")
+    }
+}
+
+/// The recording goes to the engine as a multipart body.
+test "a recording becomes a multipart body" {
+    let body = agent.voice.multipart("BOUND", "recording.webm", [1u8, 2u8, 3u8])
+    let text = std.bytes.to_str(body) ?? ""
+    assert text.contains("BOUND")
+    assert text.contains("name=\"file\"")
+    assert text.contains("filename=\"recording.webm\"")
+    assert text.contains("audio/webm")
+    assert text.ends_with("--BOUND--\r\n")
+}
+
 /// A sub-agent cannot run commands and cannot create further agents.
 test "a sub-agent has fewer tools than its parent" {
     let cfg = agent.runner.Config {
@@ -111,7 +186,7 @@ test "a sub-agent has fewer tools than its parent" {
         approval_db: "appr.sqlite",
         is_windows: false,
         config_db: "config.sqlite",
-        skills_dir: "skills",
+        skill_roots: [agent.skills.Root { name: "test", dir: "skills" }],
         mem_source: "",
     }
     let sub = agent.agents.sub_agent_config(cfg, "a reviewer", "read this file")

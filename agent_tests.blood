@@ -65,7 +65,7 @@ priv fn test_config() -> agent.runner.Config {
         approval_db: "agent_test_appr.sqlite",
         is_windows: false,
         config_db: "agent_test_config.sqlite",
-        skills_dir: "agent_test_skills",
+        skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
         mem_source: "",
     }
 }
@@ -215,7 +215,7 @@ test "the system prompt names the agent and its tools" {
             session_id: "s1",
             mem_source: "",
             config_db: "agent_test_config.sqlite",
-            skills_dir: "agent_test_skills",
+            skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
             is_windows: false,
             approvals_mode: "off",
             approval_db: "agent_test_appr.sqlite",
@@ -245,7 +245,7 @@ test "the system prompt carries what the agent remembers" {
             session_id: "s1",
             mem_source: "",
             config_db: "agent_test_config.sqlite",
-            skills_dir: "agent_test_skills",
+            skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
             is_windows: false,
             approvals_mode: "off",
             approval_db: "agent_test_appr.sqlite",
@@ -297,7 +297,7 @@ test "the API answers a status request" {
         let api = agent.api.Agent.Client { base: "http://local" }
         let status = api.status()?
         assert status.agent == "Blood"
-        assert status.tools.len() == 8
+        assert status.tools.len() == 10
     }
 }
 
@@ -305,7 +305,7 @@ test "the API lists the agent's tools" {
     provide { http.Client.Host, agent.api.AgentLayer(agent.api.shared_state(agent.api.default_state())), agent.api.Agent.App, http.Call.Loopback } {
         let api = agent.api.Agent.Client { base: "http://local" }
         let tools = api.tools()?
-        assert tools.len() == 8
+        assert tools.len() == 10
         assert tools[0].name == "read_file"
     }
 }

@@ -325,6 +325,79 @@ The one thing it deliberately does not do is run the improvement loop —
 a round is an hour of real conversations, and a button that starts an
 hour of work is a trap in a browser. That one stays on the command line.
 
+### The look
+
+Liquid glass: translucent panels over a soft background, a hairline of
+light along the top edge, a shadow underneath, and everything rounded.
+Five themes, and the one you pick is remembered:
+
+| | |
+|---|---|
+| **Light** | pale, cool, white glass |
+| **Dark** | the default — deep blue-black |
+| **Jarvis** | cyan on navy, an arc-reactor glow |
+| **HAL 9000** | near-black with red, the 9000 series |
+| **Ember** | warm, orange on dark brown |
+
+They differ only in a set of colour variables, so the glass behaves the
+same in all of them.
+
+### Dictation
+
+The microphone button in the chat box records, and the agent transcribes
+it. The audio goes to a **local** speech-to-text engine — nothing is
+sent anywhere else, and no key is involved.
+
+```
+$ curl -X POST http://127.0.0.1:8790/api/voice/transcribe \
+    -H 'Content-Type: application/json' --data-binary @speech.json
+{"text":"The quick brown fox jumps over the lazy dog."}
+```
+
+The engine is VoiceStudio, and its address comes from
+`VOICESTUDIO_URL` (default `http://127.0.0.1:3900`).
+
+## The skills of every agent on this machine
+
+The agent reads skills from **four roots**, and they are all the same
+shape — a `SKILL.md` with YAML front matter — so one reader serves them
+all:
+
+| root | where | what |
+|---|---|---|
+| `hermes` | `%LOCALAPPDATA%\hermes\skills` | the shared library; where a skill the agent writes goes |
+| `claude` | `~\.claude\skills` | Claude Code's skills |
+| `openclaw` | `~\.openclaw\plugin-skills` | OpenClaw's plugin skills (symlinks) |
+| `agents` | `~\.agents\skills` | the shared ones the coding agents use |
+
+Two tools reach them:
+
+- **`list_skills`** — every skill there is, with the root it came from
+  and what it is for.
+- **`read_skill`** — the instructions, and the files that sit beside it
+  (a `references/` folder, a `scripts/` folder), which the agent can
+  read with `read_file`.
+
+The roots come from `BLOOD_AGENT_SKILL_ROOTS`: names and paths,
+separated by semicolons, each name and path separated by an equals
+sign.
+
+There is a skill about all of this — **`skill-interpreter`** — and it is
+on. It explains the shape of a skill, where the roots are, and the one
+thing worth watching: *a skill is instructions, not a capability*. A
+skill written for another agent may tell the agent to use a tool that
+only exists there, and it cannot give the agent that tool.
+
+Verified live:
+
+```
+$ blood-agent ask "Use read_skill to read the skill called browser-automation.
+  Then tell me, in one sentence, what it is for and which tool it tells you to use."
+
+The `browser-automation` skill is for performing complex browser tasks beyond
+single-page checks and instructs you to use the `browser` tool.
+```
+
 ## The memory
 
 A fact is not just a string. It carries the structure around it:

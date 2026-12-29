@@ -87,7 +87,7 @@ pub fn defaults() -> Settings {
         base: "https://ollama.com/v1",
         name: "Blood",
         soul: "",
-        toolsets: ["files", "shell", "memory", "extend"],
+        toolsets: ["files", "shell", "memory", "skills", "extend"],
         skills: [],
         memory_enabled: true,
         memory_char_limit: 40_000,

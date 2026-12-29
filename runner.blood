@@ -58,8 +58,9 @@ pub struct Config {
     /// Where the agent's skills live.
     ///
     /// This is where a skill the agent writes itself goes, in the Hermes
-    /// shape, so that the Hermes agent can read it too.
-    pub skills_dir: str
+    /// shape, so that the Hermes agent can read it too. The first root is
+    /// where a new skill goes; the others are read from.
+    pub skill_roots: Vec<agent.skills.Root>
     /// The memory the agent REALLY has.
     ///
     /// The benchmark measures each case against this, not against whatever
