@@ -1,0 +1,153 @@
+namespace agent.web
+
+/// The page the agent serves in a browser.
+///
+/// One page, no build step, no dependencies: the HTML, the style and the
+/// script are all here, and the script talks to the same API everything
+/// else does. There is nothing here that the API cannot do - the page is
+/// a way to see and use the agent, not a second way to run it.
+pub fn page() -> str {
+    let b = std.text.Builder.new()
+    b.push_str("<!doctype html>\n<html lang='en'>\n<head>\n")
+    b.push_str("<meta charset='utf-8'>\n")
+    b.push_str("<meta name='viewport' content='width=device-width, initial-scale=1'>\n")
+    b.push_str("<title>Blood agent</title>\n<style>\n")
+    b.push_str(style())
+    b.push_str("</style>\n</head>\n<body>\n")
+    b.push_str("<header><h1 id='who'>Blood agent</h1><span id='whoami'></span></header>\n")
+    b.push_str("<nav>")
+    b.push_str(tab("chat", "Chat"))
+    b.push_str(tab("memory", "Memory"))
+    b.push_str(tab("tools", "Tools"))
+    b.push_str(tab("schedule", "Schedule"))
+    b.push_str(tab("loop", "The loop"))
+    b.push_str("</nav>\n<main>\n")
+    b.push_str(panel_chat())
+    b.push_str(panel_memory())
+    b.push_str(panel_tools())
+    b.push_str(panel_schedule())
+    b.push_str(panel_loop())
+    b.push_str("</main>\n<script>\n")
+    b.push_str(script())
+    b.push_str("</script>\n</body>\n</html>\n")
+    b.to_str()
+}
+
+fn tab(id: str, label: str) -> str {
+    "<button class='tab' data-tab='${id}'>${label}</button>"
+}
+
+fn panel_chat() -> str {
+    let b = std.text.Builder.new()
+    b.push_str("<section id='chat' class='panel on'>\n")
+    b.push_str("<div id='log' class='log'></div>\n")
+    b.push_str("<div class='row'><input id='say' placeholder='Say something to the agent' autofocus>")
+    b.push_str("<button id='go'>Send</button></div>\n")
+    b.push_str("<p class='hint'>One conversation, kept open in this tab. The agent can use its tools, ")
+    b.push_str("remember things and ask for approval.</p>\n</section>\n")
+    b.to_str()
+}
+
+fn panel_memory() -> str {
+    let b = std.text.Builder.new()
+    b.push_str("<section id='memory' class='panel'>\n")
+    b.push_str("<h2>What it remembers</h2>\n<div id='facts'></div>\n")
+    b.push_str("<h2>Remember something</h2>\n")
+    b.push_str("<div class='row'><input id='mtext' placeholder='the fact'>")
+    b.push_str("<input id='mabout' placeholder='what it is about'>")
+    b.push_str("<input id='mcontext' placeholder='the topic'></div>\n")
+    b.push_str("<div class='row'><button id='mremember'>Remember</button></div>\n")
+    b.push_str("<p class='hint'>The subject and the topic are what make the memory findable: a ")
+    b.push_str("question about the topic brings the fact back even if it never names it.</p>\n")
+    b.push_str("</section>\n")
+    b.to_str()
+}
+
+fn panel_tools() -> str {
+    "<section id='tools' class='panel'>\n<h2>What it can do</h2>\n<div id='tools'></div>\n</section>\n"
+}
+
+fn panel_schedule() -> str {
+    "<section id='schedule' class='panel'>\n<h2>Scheduled jobs</h2>\n<div id='jobs'></div>\n</section>\n"
+}
+
+fn panel_loop() -> str {
+    let b = std.text.Builder.new()
+    b.push_str("<section id='loop' class='panel'>\n")
+    b.push_str("<h2>The self-improvement loop</h2>\n<div id='rounds'></div>\n")
+    b.push_str("<p class='hint'>Each round scores the agent, scores it again as a control, asks the model ")
+    b.push_str("for better instructions, and scores those. A change is kept only when it beats both. ")
+    b.push_str("The loop is run from the command line: blood-agent improve.</p>\n</section>\n")
+    b.to_str()
+}
+
+fn style() -> str {
+    let b = std.text.Builder.new()
+    b.push_str(":root{--bg:#14161a;--panel:#1b1e24;--line:#2b303a;--fg:#e6e8ec;--dim:#9aa3b2;--accent:#7aa2f7}")
+    b.push_str("*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,system-ui,Segoe UI,sans-serif}")
+    b.push_str("header{display:flex;align-items:baseline;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}")
+    b.push_str("h1{font-size:16px;margin:0}h2{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin:22px 0 8px}")
+    b.push_str("#whoami{color:var(--dim);font-size:12px}")
+    b.push_str("nav{display:flex;gap:4px;padding:10px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}")
+    b.push_str(".tab{background:transparent;border:1px solid var(--line);color:var(--dim);padding:5px 12px;border-radius:999px;cursor:pointer;font:inherit}")
+    b.push_str(".tab:hover{color:var(--fg)}.tab.on{background:var(--accent);border-color:var(--accent);color:#0b0d10;font-weight:600}")
+    b.push_str("main{padding:20px;max-width:900px}")
+    b.push_str(".panel{display:none}.panel.on{display:block}")
+    b.push_str(".log{height:56vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--panel)}")
+    b.push_str(".msg{padding:8px 10px;border-radius:8px;margin:0 0 8px;white-space:pre-wrap;max-width:80%}")
+    b.push_str(".msg.me{background:#243044;margin-left:auto}.msg.agent{background:#232830}.msg.sys{background:#3a2323;color:#e0a0a0}")
+    b.push_str(".row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}")
+    b.push_str("input{flex:1;min-width:160px;background:var(--panel);border:1px solid var(--line);color:var(--fg);padding:8px 10px;border-radius:6px;font:inherit}")
+    b.push_str("button{background:var(--accent);border:0;color:#0b0d10;padding:8px 14px;border-radius:6px;cursor:pointer;font:inherit;font-weight:600}")
+    b.push_str(".hint{color:var(--dim);font-size:12px;max-width:70ch}")
+    b.push_str("table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top}")
+    b.push_str("th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em}")
+    b.push_str("code{background:#232830;padding:1px 5px;border-radius:4px;font-size:12px}")
+    b.push_str(".tag{color:var(--dim);font-size:12px}")
+    b.push_str(".kept{color:#7ad48a;font-weight:600}.dropped{color:var(--dim)}")
+    b.to_str()
+}
+
+fn script() -> str {
+    let b = std.text.Builder.new()
+    b.push_str("var sid = null;\n")
+    b.push_str("function el(id){return document.getElementById(id)}\n")
+    b.push_str("function api(path, opts){return fetch(path, opts).then(function(r){return r.json()})}\n")
+    b.push_str("function post(path, body){return api(path, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})}\n")
+    b.push_str("function put(path, body){return api(path, {method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(body)})}\n")
+    b.push_str("function cell(row, text, cls){var td=document.createElement('td');td.textContent=text;if(cls){td.className=cls}row.appendChild(td);return td}\n")
+    b.push_str("function table(head, rows){var t=document.createElement('table');var hr=document.createElement('tr');")
+    b.push_str("head.forEach(function(h){cell(hr,h)});t.appendChild(hr);rows.forEach(function(r){var tr=document.createElement('tr');r.forEach(function(c){")
+    b.push_str("if(c && c.cls){cell(tr,c.text,c.cls)}else{cell(tr,String(c))}});t.appendChild(tr)});return t}\n")
+    b.push_str("function say(who, text){var log=el('log');var d=document.createElement('div');d.className='msg '+who;")
+    b.push_str("d.textContent=text;log.appendChild(d);log.scrollTop=log.scrollHeight}\n")
+    b.push_str("function boot(){")
+    b.push_str("api('/api/status').then(function(s){el('who').textContent=s.agent;el('whoami').textContent=s.model+' - '+s.tools.length+' tools, '+s.sessions+' conversations, '+s.facts+' facts'})\n")
+    b.push_str("post('/api/sessions',{title:'Browser'}).then(function(s){sid=s.id;say('sys','a new conversation: '+sid)})\n")
+    b.push_str("loadFacts();loadTools();loadJobs();loadRounds()}\n")
+    b.push_str("function loadFacts(){api('/api/memory').then(function(f){var rows=f.map(function(x){return [x.text, (x.context?'['+x.context+'] ':'')+(x.about?'about '+x.about:''), x.created_at]});")
+    // The innerHTML here is only ever set to the empty string, to clear a
+    // node before it is filled again. Everything that goes into the page
+    // is put there with textContent, so nothing the agent says can become
+    // markup.
+    b.push_str("el('facts').innerHTML='';el('facts').appendChild(table(['fact','structure','when'],rows))})}\n")
+    b.push_str("function loadTools(){api('/api/tools').then(function(t){var rows=t.map(function(x){return [x.name, x.description||'', x.enabled?'on':'off', '']});")
+    b.push_str("el('tools').innerHTML='';el('tools').appendChild(table(['tool','what it does','state','set'],rows))})}\n")
+    b.push_str("function loadJobs(){api('/api/cron/jobs').then(function(j){var rows=j.map(function(x){return [x.name, x.schedule, x.prompt, x.enabled?'on':'off', x.next_run_at]});")
+    b.push_str("el('jobs').innerHTML='';el('jobs').appendChild(table(['job','when','what it says','state','next'],rows))})}\n")
+    b.push_str("function loadRounds(){api('/api/improve/rounds').then(function(r){var rows=r.map(function(x){return [x.id, x.at, x.incumbent_passed+' / '+x.control_passed+' / '+x.candidate_passed, {text:x.kept?'kept':'not kept',cls:x.kept?'kept':'dropped'}, x.why]});")
+    b.push_str("el('rounds').innerHTML='';el('rounds').appendChild(table(['round','when','incumbent / control / candidate','verdict','why'],rows))})}\n")
+    b.push_str("function send(){var box=el('say');var text=box.value.trim();if(!text){return}box.value='';say('me',text);")
+    b.push_str("post('/api/sessions/'+sid+'/chat',{message:text}).then(function(t){say('agent',t.reply);")
+    b.push_str("if(t.pending_approval){say('sys','the agent stopped and needs approval: '+t.pending_reason)}}).catch(function(e){say('sys','error: '+e.message)})}\n")
+    b.push_str("el('go').addEventListener('click',send)\n")
+    b.push_str("el('say').addEventListener('keydown',function(e){if(e.key==='Enter'){send()}})\n")
+    b.push_str("el('mremember').addEventListener('click',function(){var text=el('mtext').value.trim();if(!text){return}")
+    b.push_str("post('/api/memory',{text:text,about:el('mabout').value.trim(),context:el('mcontext').value.trim(),kind:'fact',replaces:0}).then(function(){")
+    b.push_str("el('mtext').value='';el('mabout').value='';el('mcontext').value='';loadFacts()})})\n")
+    b.push_str("var tabs=document.querySelectorAll('.tab');tabs.forEach(function(t){t.addEventListener('click',function(){")
+    b.push_str("tabs.forEach(function(x){x.classList.remove('on')});t.classList.add('on');")
+    b.push_str("document.querySelectorAll('.panel').forEach(function(p){p.classList.toggle('on',p.id===t.dataset.tab)})})})\n")
+    b.push_str("boot();\n")
+    b.to_str()
+}

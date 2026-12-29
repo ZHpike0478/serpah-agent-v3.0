@@ -205,6 +205,30 @@ so a rollback can be undone too.
 `GET /api/soul` shows the history; `POST /api/soul/rollback` undoes the
 last change.
 
+## The page
+
+The agent has a page. Start the server and open it:
+
+```sh
+./blood-agent.exe serve --port 8790
+# then open http://127.0.0.1:8790/
+```
+
+Five tabs: **Chat** (a conversation kept open in the page), **Memory**
+(what it knows, with the structure of each fact, and a box to remember
+something), **Tools** (what it can do and what is switched on),
+**Schedule** (its cron jobs), and **The loop** (every round it has run,
+and what the arbiter decided).
+
+There is no build step and no dependency: the page is served from the
+same port as the API and talks to the same API, so there is nothing in it
+that the API cannot do. It is a way to see and use the agent, not a
+second way to run it.
+
+The one thing it deliberately does not do is run the improvement loop —
+a round is an hour of real conversations, and a button that starts an
+hour of work is a trap in a browser. That one stays on the command line.
+
 ## The memory
 
 A fact is not just a string. It carries the structure around it:

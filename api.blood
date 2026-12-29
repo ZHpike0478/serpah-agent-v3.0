@@ -296,6 +296,15 @@ pub const HISTORY_LIMIT: u64 = 20
 /// `/api/memory`, `/api/tools`.
 @derive(http.Api)
 service Agent {
+    /// The agent's own page: a small interface for talking to it and
+    /// seeing what it knows.
+    ///
+    /// It is served from the same port as the API and talks to the same
+    /// API, so there is nothing here the API cannot do. The page is a way
+    /// to SEE and USE the agent, not a second way to run it.
+    @http.get(path: "/")
+    fn index() -> http.Response
+
     /// Who the agent is, what it can do and what it knows.
     @http.get(path: "/api/status")
     fn status() -> StatusView
@@ -677,6 +686,10 @@ pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str 
 
 /// The layer that answers the API.
 layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+
+    fn index() -> http.Response {
+        http.Response.html(200, http.SafeHtml.raw_trusted(agent.web.page()))
+    }
 
     fn status() -> StatusView {
         let s = snapshot(state)
