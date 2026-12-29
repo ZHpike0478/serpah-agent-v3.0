@@ -70,6 +70,7 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
         .Some(v) => v,
         .None => "https://ollama.com/v1",
     }
+    let base_from_env = base.clone()
     let key = match std.sys.Env.var_non_empty("OLLAMA_API_KEY") {
         .Some(v) => v,
         .None => "",
@@ -81,6 +82,7 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
             .None => "gemma4:31b",
         },
     }
+    let model_from_env = model.clone()
     let shell = match std.sys.Env.var_non_empty("COMSPEC") {
         .Some(c) => c,
         .None => "/bin/sh",
@@ -117,6 +119,17 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
     state.toolsets = saved.toolsets.clone()
     state.skills = saved.skills.clone()
     state.approvals_mode = saved.approvals_mode.clone()
+    // A base or a model that was never saved is not a choice, and a
+    // choice the agent was never told to make does not get to beat the
+    // environment. Only what was actually saved wins.
+    let saved_base = try { agent.config.has_setting(state.config_db.clone(), "base")? } catch { e => false }
+    if !saved_base {
+        state.base = base_from_env
+    }
+    let saved_model = try { agent.config.has_setting(state.config_db.clone(), "model")? } catch { e => false }
+    if !saved_model {
+        state.model = model_from_env
+    }
     // A base given on the command line wins for this run only. It is not
     // saved: it says where the model is today, not what the agent has been
     // told to do. Without it the saved base stands, and without a saved one

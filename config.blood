@@ -141,6 +141,26 @@ pub fn load(path: str) -> Settings needs { std.sys.Fs } fails { bsqlite.Error } 
 }
 
 /// Write one setting.
+/// Whether a setting was actually saved.
+///
+/// The settings are a table of key and value, and `load` fills in the
+/// defaults for every key that is not there. So a value that was never
+/// saved cannot be told apart from a saved one - unless you ask whether
+/// the row exists, which is what this is for.
+pub fn has_setting(path: str, key: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query_params(
+        "SELECT COUNT(*) FROM settings WHERE key = ?",
+        [bsqlite.OwnedVal.text(key.clone())],
+    )?
+    if rows.len() == 0 {
+        return false
+    }
+    int_at(rows, 0, 0) > 0
+}
+
 pub fn put(path: str, key: str, value: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer { bsqlite.Database.close(move db) }

@@ -133,6 +133,21 @@ test "no skills means no instructions" {
     assert agent.skills.instructions([]) == ""
 }
 
+test "a setting that was never saved is not a saved setting" {
+    // The environment says where things are; the saved settings say what
+    // the agent has been told to do. A base that was never saved is not a
+    // choice, and it must not be able to beat the environment.
+    provide { std.sys.Host } {
+        let path = "agent_test_config2.sqlite"
+        drop_file(path)
+        assert !agent.config.has_setting(path, "base")?
+        agent.config.put(path, "base", "http://127.0.0.1:8799/v1")?
+        assert agent.config.has_setting(path, "base")?
+        // The key that was not saved is still not saved.
+        assert !agent.config.has_setting(path, "model")?
+    }
+}
+
 test "the settings keep what they are given" {
     provide { std.sys.Host } {
         let path = "agent_test_config.sqlite"
