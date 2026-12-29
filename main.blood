@@ -195,7 +195,8 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     // A way to see what the agent is actually being told, without having to
     // guess.
     if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SOUL") is .Some(_) {
-        std.sys.Stdio.write_out("--- soul ---\n${state.soul}\n--- toolsets ---\n${state.toolsets}\n")?
+        let digest = try { agent.memory.digest(state.mem_db.clone())? } catch { e => "(could not read)" }
+        std.sys.Stdio.write_out("--- soul ---\n${state.soul}\n--- toolsets ---\n${state.toolsets}\n--- memory ---\n${digest}\n--- end ---\n")?
     }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let runner_cfg = agent.runner.Config {
@@ -321,11 +322,20 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
     }
     let saved = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
     let variant = agent.improve.Variant { soul: saved.soul.clone(), skills: saved.skills.clone() }
+    // The benchmark runs against a THROWAWAY memory.
+    //
+    // One of the cases makes the agent remember something, so a benchmark
+    // that used the agent's real memory would change the agent every time
+    // it ran: the system prompt would grow with every round, the arms
+    // would not be comparable, and the thing being measured would be
+    // measuring itself.
+    let bench_mem = "${state.mem_db}.benchmark"
+    let _ = try { std.sys.Fs.remove(bench_mem.clone())? } catch { e => () }
     let cfg = agent.runner.Config {
         base: state.base.clone(),
         key: state.key.clone(),
         model: state.model.clone(),
-        mem_path: state.mem_db.clone(),
+        mem_path: bench_mem,
         name: state.name.clone(),
         shell: state.shell.clone(),
         soul: saved.soul.clone(),

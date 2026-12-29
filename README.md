@@ -190,6 +190,13 @@ The agent can measure itself and change its own instructions.
 The loop cannot change the code that does the work, because the only change
 a loop can safely make on its own is to say things differently.
 
+**The benchmark must not change the agent it measures.** One of the cases
+makes the agent remember something. Run against the agent's real memory,
+that fact was appended on every run, so the system prompt grew with every
+round, the arms stopped being comparable, and the thing being measured was
+measuring itself. The benchmark therefore runs against a throwaway memory
+file that is deleted before each run.
+
 **How a round works.**
 
 1. The **incumbent** (the current instructions) is scored against the cases.
@@ -310,8 +317,11 @@ teaches the model to believe it.
 | a question | the turn stopped with a `pending_approval` and the reason |
 | approving it | the tool ran and the turn resumed to a final answer |
 | denying it | the tool did NOT run and the turn still finished |
+| the loop | incumbent 6,6,6 → candidate 7,7,7 over three runs each: kept |
+| the loop's improvement | the same agent, outside the loop, answered `499` three times in a row |
+| the benchmark | left the agent's real memory untouched (0 facts) and kept its own |
 
-`blood test` 67/67, `blood lint` clean on this package's own code.
+`blood test` 119/119, `blood lint` clean on this package's own code.
 
 ## Notes on Blood
 

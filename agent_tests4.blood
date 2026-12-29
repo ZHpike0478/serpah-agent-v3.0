@@ -222,6 +222,24 @@ test "the cases file is read" {
     }
 }
 
+test "an exact criterion survives the file" {
+    // If a criterion kind did not survive being read, the case would
+    // silently pass everything and the benchmark would measure nothing.
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("cases.json")
+        let found = false
+        for c in cases {
+            if c.id == "count-the-filler-lines" {
+                found = true
+                assert c.criteria.len() == 1
+                assert c.criteria[0].kind == "exact"
+                assert c.criteria[0].value == "499"
+            }
+        }
+        assert found
+    }
+}
+
 test "a cases file that is not there gives no cases" {
     provide { std.sys.Host } {
         assert agent.improve.load_cases("no_such_cases.json").len() == 0
