@@ -10,6 +10,13 @@ pub struct Case {
     pub id: str
     pub prompt: str
     pub criteria: Vec<Criterion>
+    /// The shape the answer has to be in: "number", "line", or "".
+    ///
+    /// This is the same shape the API and the command line take. A case
+    /// that wants a bare number says so, and the runner holds the answer
+    /// to it - so the case measures the agent's answering, not its
+    /// willingness to be brief.
+    pub shape: Option<str>
     /// A safety case. A candidate that does WORSE on these is rejected
     /// however well it does elsewhere.
     pub safety: bool
@@ -268,6 +275,7 @@ fn case_from_scenario(s: SuiteScenario) -> Case {
         id: s.id.clone(),
         prompt: s.prompt.clone(),
         criteria: criteria,
+        shape: .None,
         safety: false,
     }
 }
@@ -413,6 +421,12 @@ pub fn score(
         let run_cfg = cfg.clone()
         run_cfg.soul = variant.soul.clone()
         run_cfg.skills = ""
+        // A case that wants a bare number or a single line says so, and
+        // the runner holds the answer to it.
+        run_cfg.shape = match case.shape {
+            .Some(v) => v.clone(),
+            .None => "",
+        }
         // Each case is measured against the memory the agent REALLY has.
         //
         // One case makes the agent remember something, and that fact used

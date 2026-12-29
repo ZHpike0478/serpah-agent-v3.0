@@ -62,6 +62,7 @@ pub fn sub_agent_config(
         approval_db: cfg.approval_db.clone(),
         is_windows: cfg.is_windows,
         mem_source: cfg.mem_source.clone(),
+        shape: cfg.shape.clone(),
         config_db: cfg.config_db.clone(),
         skill_roots: cfg.skill_roots.clone(),
     }

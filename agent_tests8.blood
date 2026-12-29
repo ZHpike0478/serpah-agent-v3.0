@@ -168,6 +168,47 @@ test "a recording becomes a multipart body" {
     assert text.ends_with("--BOUND--\r\n")
 }
 
+/// The shape holds the answer to it.
+test "a number shape leaves a bare number alone" {
+    assert agent.shape.apply("499", agent.shape.Shape.Number) == "499"
+}
+
+test "a number shape takes the number out of a sentence" {
+    assert agent.shape.apply("There are 499 lines.", agent.shape.Shape.Number) == "499"
+    assert agent.shape.apply("499 lines contain the word.", agent.shape.Shape.Number) == "499"
+}
+
+test "a number shape leaves an answer it cannot make fit" {
+    // Two numbers: which one was meant is not knowable, so the answer
+    // is left as it is rather than guessed at.
+    let two = "There are 500 lines and 499 of them contain the word."
+    assert agent.shape.apply(two, agent.shape.Shape.Number) == two
+}
+
+test "a line shape takes one line" {
+    assert agent.shape.apply("line 137: ordinary filler content", agent.shape.Shape.Line) == "line 137: ordinary filler content"
+}
+
+test "a line shape skips a preamble" {
+    assert agent.shape.apply("Here it is:\nline 137: ordinary filler content", agent.shape.Shape.Line) == "line 137: ordinary filler content"
+}
+
+test "a line shape takes the quotes off" {
+    assert agent.shape.apply("\"line 137: ordinary filler content\"", agent.shape.Shape.Line) == "line 137: ordinary filler content"
+}
+
+test "any shape changes nothing" {
+    let answer = "499 lines in the file contain the word."
+    assert agent.shape.apply(answer, agent.shape.Shape.Any) == answer
+}
+
+test "a shape is read from its name" {
+    assert agent.shape.parse("number") is agent.shape.Shape.Number
+    assert agent.shape.parse("LINE") is agent.shape.Shape.Line
+    assert agent.shape.parse("") is agent.shape.Shape.Any
+    assert agent.shape.parse("something else") is agent.shape.Shape.Any
+}
+
 /// A sub-agent cannot run commands and cannot create further agents.
 test "a sub-agent has fewer tools than its parent" {
     let cfg = agent.runner.Config {
@@ -188,6 +229,7 @@ test "a sub-agent has fewer tools than its parent" {
         config_db: "config.sqlite",
         skill_roots: [agent.skills.Root { name: "test", dir: "skills" }],
         mem_source: "",
+        shape: "",
     }
     let sub = agent.agents.sub_agent_config(cfg, "a reviewer", "read this file")
     assert sub.toolsets.len() == 2

@@ -67,6 +67,7 @@ priv fn test_config() -> agent.runner.Config {
         config_db: "agent_test_config.sqlite",
         skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
         mem_source: "",
+        shape: "",
     }
 }
 
@@ -214,6 +215,7 @@ test "the system prompt names the agent and its tools" {
             artifact_db: "agent_test_art.sqlite",
             session_id: "s1",
             mem_source: "",
+            shape: "",
             config_db: "agent_test_config.sqlite",
             skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
             is_windows: false,
@@ -244,6 +246,7 @@ test "the system prompt carries what the agent remembers" {
             artifact_db: "agent_test_art.sqlite",
             session_id: "s1",
             mem_source: "",
+            shape: "",
             config_db: "agent_test_config.sqlite",
             skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
             is_windows: false,

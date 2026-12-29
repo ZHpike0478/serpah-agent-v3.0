@@ -34,6 +34,15 @@ if exist "%ENV_FILE%" (
 
 if "%BLOOD_AGENT_DB%"=="" set "BLOOD_AGENT_DB=%AGENT_DIR%\data"
 
+rem Windows' own tools first.
+rem
+rem This runs under the Git Bash PATH, which has MSYS's find, grep and
+rem timeout in it. cmd.exe would run those instead of Windows' own: MSYS
+rem find wants a path where Windows find wants switches, and MSYS find
+rem cannot even start from cmd.exe, because the DLL it needs is not on a
+rem path cmd.exe can read. So Windows' directories go first.
+set "PATH=C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;%PATH%"
+
 rem Where the agent's skills live.
 rem
 rem The shared library, so the agent can read the skills every other agent

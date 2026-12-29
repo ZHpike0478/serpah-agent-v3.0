@@ -40,6 +40,12 @@ pub struct Config {
     pub artifact_db: str
     /// The conversation the turn belongs to.
     pub session_id: str
+    /// The shape the answer must be in: "number", "line", or "".
+    ///
+    /// The model is good at answering and only sometimes good at stopping
+    /// where it was told to stop. This is what the runner holds the
+    /// answer to, so the caller does not have to hope.
+    pub shape: str
     /// The gate: "manual", "smart" or "off".
     pub approvals_mode: str
     /// Where the approvals waiting for a person live.
@@ -82,6 +88,7 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
     out.push_str("You are ")
     out.push_str(cfg.name)
     out.push_str(", an agent that works directly on this machine.\n")
+    out.push_str("A caller can ask for the shape of the answer - a bare number, a single line - and the runner holds the answer to it. So when one is asked for, give exactly that and nothing around it.\n")
     out.push_str("You have these tools: ")
     let first = true
     for t in tool_names {
@@ -214,7 +221,7 @@ pub fn drive(
         let calls = agent.model.calls_of(resp.clone())
         if calls.len() == 0 {
             return Turn {
-                text: agent.model.text_of(resp.clone()),
+                text: agent.shape.apply(agent.model.text_of(resp.clone()), agent.shape.parse(cfg.shape.clone())),
                 steps: mut_steps,
                 rounds: mut_rounds,
                 prompt_tokens: mut_prompt_tokens,

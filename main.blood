@@ -281,6 +281,10 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     // --quiet prints only the answer, with no step lines, so another
     // program can read it.
     let quiet = has_flag(args.clone(), "--quiet")
+    // --shape names the shape the answer has to be in. The runner holds
+    // the answer to it, so this is a promise the agent keeps rather than
+    // a request it might ignore.
+    let shape = flag_value(args.clone(), "--shape")
     let message = ""
     let i = 0u64
     while i < args.len() {
@@ -325,6 +329,10 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         artifact_db: state.artifact_db.clone(),
         session_id: "",
         mem_source: "",
+        shape: match shape {
+            .Some(v) => v.clone(),
+            .None => "",
+        },
         config_db: state.config_db.clone(),
         skill_roots: state.skill_roots.clone(),
         is_windows: false,
@@ -469,6 +477,7 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         // The memory the agent really has: every case is measured against
         // it, so the benchmark measures the agent and not a copy of it.
         mem_source: state.mem_db.clone(),
+        shape: "",
         config_db: state.config_db.clone(),
         skill_roots: state.skill_roots.clone(),
         name: state.name.clone(),

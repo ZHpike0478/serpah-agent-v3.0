@@ -47,7 +47,7 @@ pub struct Found {
 pub fn all(roots: Vec<Root>) -> Vec<Found> needs { std.sys.Fs } {
     let out: Vec<Found> = Vec.new()
     for root in roots {
-        let here = paths(root.dir.clone())
+        let here = paths(root.dir)
         for path in here {
             out.push(Found { root: root.name.clone(), path: path.clone() })
         }
@@ -57,7 +57,7 @@ pub fn all(roots: Vec<Root>) -> Vec<Found> needs { std.sys.Fs } {
 
 /// The name of a skill, as it is written in the file.
 pub fn name_of(path: str) -> str needs { std.sys.Fs } {
-    let skill = match try { read(path.clone())? } catch { e => return "" } {
+    let skill = match try { read(path)? } catch { std.NotFound { .. } => return "" } {
         .Some(s) => s,
         .None => return "",
     }
@@ -73,7 +73,7 @@ pub fn name_of(path: str) -> str needs { std.sys.Fs } {
 pub fn supporting_files(path: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new()
     let dir = std.path.parent(path) ?? return out
-    let entries = try { std.sys.Fs.list(dir.clone())? } catch { e => return out }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
     for entry in entries {
         if entry.kind == std.sys.FileKind.Dir {
             continue
@@ -241,7 +241,7 @@ pub fn provenance_of(path: str) -> str {
 /// the second. Both are walked, so pointing the agent at either works.
 pub fn paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new()
-    let found = try { std.sys.Fs.list(dir.clone())? } catch { e => return out }
+    let found = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
     for entry in found {
         let here = "${dir}/${entry.name}"
         let direct = "${here}/SKILL.md"
@@ -256,7 +256,7 @@ pub fn paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
         if entry.kind != std.sys.FileKind.Dir {
             continue
         }
-        let inner = try { std.sys.Fs.list(here.clone())? } catch { e => continue }
+        let inner = try { std.sys.Fs.list(here)? } catch { std.sys.IoError { .. } => continue }
         for sub in inner {
             let nested = "${here}/${sub.name}/SKILL.md"
             if try { std.sys.Fs.exists(nested)? } catch { std.sys.IoError { .. } => false } {

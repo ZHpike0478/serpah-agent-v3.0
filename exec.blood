@@ -72,7 +72,7 @@ pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.F
         return list_dir(arguments)
     }
     if name == "run_command" {
-        return run_command(arguments, ctx.cfg.shell.clone())
+        return run_command(arguments, ctx.clone())
     }
     if name == "remember" {
         return remember(arguments, ctx.clone())
@@ -311,7 +311,7 @@ fn list_dir(arguments: str) -> Outcome needs { std.sys.Fs } {
     Outcome { text: out.to_str(), ok: true }
 }
 
-fn run_command(arguments: str, shell: str) -> Outcome needs { std.sys.Process } {
+fn run_command(arguments: str, ctx: Context) -> Outcome needs { std.sys.Process, std.sys.Fs } {
     let args = match parse_args(arguments) {
         .Some(a) => a,
         .None => return Outcome { text: "run_command: the arguments were not valid JSON", ok: false },
@@ -320,10 +320,29 @@ fn run_command(arguments: str, shell: str) -> Outcome needs { std.sys.Process } 
         .Some(c) => c,
         .None => return Outcome { text: "run_command: the command argument is required", ok: false },
     }
-    let cmd = std.sys.Command.win_shell(shell, command)
+    // The command goes into a temporary batch file, and cmd.exe runs that.
+    //
+    // A command line with quotes in it - which is most of them - cannot
+    // be handed to cmd.exe as an argument. Windows quotes the argument
+    // and escapes the quotes inside it, cmd.exe does not understand the
+    // escapes, and the process does not start at all. In a file there is
+    // no argument to quote, so the command is exactly what was asked
+    // for: `findstr /c:"ordinary" file | find /c /v ""` works, where as
+    // an argument it did not.
+    let dir = std.path.parent(ctx.cfg.mem_path) ?? "."
+    let path_line = "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n"
+    let stamp = std.text.replace(ctx.now.clone(), ":", "-")
+    let temp = "${dir}/blood-agent-cmd-${stamp}.cmd"
+    try { std.sys.Fs.write_atomic(temp, std.bytes.of_str(
+        "@echo off\r\n${path_line}${command}\r\n"
+    ))? } catch { std.sys.IoError { .. } => return Outcome { text: "run_command could not write the command to a file", ok: false } }
+    let cmd = std.sys.Command.win_shell(ctx.cfg.shell.clone(), temp)
     let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { .. } => return Outcome { text: "run_command failed to start", ok: false },
+        std.sys.IoError { .. } => {
+            return Outcome { text: "run_command failed to start: ${command} (the command is in ${temp})", ok: false }
+        },
     }
+    let _ = std.sys.Fs.remove(temp) ?? ()
     let text = std.text.Builder.new()
     if out.stdout.len() > 0 {
         text.push_str(out.stdout)

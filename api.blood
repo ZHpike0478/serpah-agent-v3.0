@@ -118,6 +118,12 @@ pub struct NewSession {
 @derive(std.Json, Eq, Show)
 pub struct ChatRequest {
     pub message: str
+    /// The shape the answer must be in: "number", "line", or nothing.
+    ///
+    /// The model is good at answering and only sometimes good at stopping
+    /// where it was told to stop. Naming the shape is what makes the
+    /// answer the shape - the runner holds it to it.
+    pub shape: Option<str>
 }
 
 @derive(std.Json, Eq, Show)
@@ -820,6 +826,10 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             toolsets: s.toolsets.clone(),
             artifact_db: s.artifact_db.clone(),
             session_id: id.clone(),
+            shape: match body.shape {
+                .Some(v) => v.clone(),
+                .None => "",
+            },
             mem_source: "",
             config_db: s.config_db.clone(),
             skill_roots: s.skill_roots.clone(),
@@ -1294,6 +1304,7 @@ priv fn decide_approval(state: std.sync.Shared<std.sync.Mutex<State>>, id: str, 
         approvals_mode: s.approvals_mode.clone(),
         approval_db: s.approval_db.clone(),
         mem_source: "",
+        shape: "",
         config_db: s.config_db.clone(),
         skill_roots: s.skill_roots.clone(),
         is_windows: false,

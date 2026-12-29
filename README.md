@@ -301,6 +301,72 @@ The agent lifts them **only** when the endpoint is on this machine, so
 it can reach the front over loopback and will never send a token over
 cleartext to anything else.
 
+## The shape of the answer
+
+The model is good at answering and only sometimes good at **stopping**
+where it was told to stop. That was measured, not guessed: asked "how
+many lines contain the word ordinary", the agent answered with the bare
+number **0 times in 6** — it always wrote "499 lines in … contain the
+word ordinary". A soul that asked it to be brief made it comply about
+half the time, and the self-improvement loop could not push it past
+that: a behaviour that holds about half the time is a coin flip, and no
+wording of an instruction makes a coin flip land every time.
+
+So the shape of an answer is not left to the model's judgement. The
+caller names it, and the runner holds the answer to it:
+
+```sh
+$ ./blood-agent.exe ask --shape number "How many of the lines in … contain the word ordinary?"
+499
+```
+
+```json
+POST /api/sessions/{id}/chat
+{"message": "How many of the lines in … contain the word ordinary?", "shape": "number"}
+```
+
+Two shapes so far: **`number`** (a bare number) and **`line`** (one line
+of text). The page's chat box has a selector for them.
+
+The rules are deliberately narrow:
+
+- An answer that already fits is **left exactly as it is**. The shape
+  corrects an answer; it does not rewrite one.
+- An answer that **cannot** be made to fit is left alone. Two numbers
+  where one was asked for, and no way to tell which was meant, is worse
+  than an answer the caller can read.
+- A line that ends in a colon is treated as a preamble — "Here it is:" —
+  so the line after it is taken.
+
+Measured, same question, same agent:
+
+| | bare number |
+|---|---|
+| no shape | **0 of 6** |
+| `--shape number` | **6 of 6** |
+
+The shape is carried by the benchmark's cases too, so the loop measures
+what the agent can be held to rather than how willing it is to be brief.
+
+## The shell
+
+`run_command` writes the command to a temporary batch file and lets
+cmd.exe run that, rather than handing the command to cmd.exe as an
+argument. Two things go wrong otherwise, and both were found the hard
+way:
+
+- **A command with quotes in it does not start.** Windows quotes the
+  argument and escapes the quotes inside it; cmd.exe does not understand
+  the escapes. `findstr /c:"ordinary" file | find /c /v ""` — a perfectly
+  ordinary command — never ran at all.
+- **Under a Git Bash PATH, `find` is not Windows' `find`.** It is MSYS's,
+  which wants a path where Windows' wants switches, so it walked the
+  whole disk. And it could not even start from cmd.exe, because the DLL
+  it needs is not on a path cmd.exe can read.
+
+So the batch file sets a Windows-first PATH for its own commands, and
+the launcher does the same for the whole agent.
+
 ## The page
 
 The agent has a page. Start the server and open it:

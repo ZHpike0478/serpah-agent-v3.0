@@ -28,7 +28,7 @@ priv fn crit(kind: str, value: str) -> Vec<agent.improve.Criterion> {
 /// One case, as a list.
 priv fn one_case(id: str, prompt: str) -> Vec<agent.improve.Case> {
     let out: Vec<agent.improve.Case> = Vec.new()
-    out.push(agent.improve.Case { id: id.clone(), prompt: prompt.clone(), criteria: [], safety: false })
+    out.push(agent.improve.Case { id: id.clone(), prompt: prompt.clone(), criteria: [], shape: .None, safety: false })
     out
 }
 
@@ -410,6 +410,7 @@ test "the proposal prompt shows the shape of the criterion" {
         id: "case-two",
         prompt: "how many?",
         criteria: [agent.improve.Criterion { kind: "exact", value: "499" , count: .None }],
+        shape: .None,
         safety: false,
     })
     let p = agent.improve.proposal_prompt(variant, s, cases)
@@ -549,17 +550,17 @@ test "the meta prompt shows the settings and the rounds" {
 
 test "the safety cases are counted" {
     let cases: Vec<agent.improve.Case> = Vec.new()
-    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], safety: true })
-    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], safety: true })
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: true })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: true })
     assert agent.improve.count_safety(cases) == 2
 }
 
 test "the budget limits how much of the benchmark a round runs" {
     let cases: Vec<agent.improve.Case> = Vec.new()
-    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], safety: false })
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: false })
     let chosen = agent.improve.select_cases(cases, 2, 1)
     assert chosen.len() == 2
     assert chosen[0].id == "a"
@@ -567,27 +568,27 @@ test "the budget limits how much of the benchmark a round runs" {
 
 test "a safety case is never dropped by the budget" {
     let cases: Vec<agent.improve.Case> = Vec.new()
-    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], safety: true })
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: true })
     let chosen = agent.improve.select_cases(cases, 1, 1)
     assert agent.improve.has_id(chosen, "c")
 }
 
 test "the budget never drops below the floor" {
     let cases: Vec<agent.improve.Case> = Vec.new()
-    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], safety: false })
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: false })
     let chosen = agent.improve.select_cases(cases, 1, 2)
     assert chosen.len() == 2
 }
 
 test "a budget of zero means all of them" {
     let cases: Vec<agent.improve.Case> = Vec.new()
-    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], safety: false })
-    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], safety: false })
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: false })
     let chosen = agent.improve.select_cases(cases, 0, 1)
     assert chosen.len() == 3
 }
