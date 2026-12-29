@@ -205,6 +205,31 @@ so a rollback can be undone too.
 `GET /api/soul` shows the history; `POST /api/soul/rollback` undoes the
 last change.
 
+## The TLS front
+
+The agent talks to the model through a small Rust program, the
+[TLS front](../blood-tls-front), which does the TLS with the operating
+system's own stack.
+
+The reason: Blood ships its own TLS 1.3 and X.509 implementation. It is
+not a toy — it loads the Windows system root store and checks the chain,
+the name and the expiry — but that package says of itself: *"early
+pre-alpha and unaudited. Do not use it in production."* The agent sends a
+bearer token through it on every turn, so the token goes somewhere else
+instead: plain HTTP on loopback to the front, and the front does the TLS
+with what Windows already uses for every other program on this machine.
+
+`run-agent.cmd` starts both and points the agent at the front:
+
+```sh
+C:\Users\steph\blood-agent\run-agent.cmd
+```
+
+The front's own log is at `data\tls-front.log`, one line per request.
+
+To talk to the model directly instead — on a machine you trust — leave
+`BLOOD_AGENT_BASE` alone. It defaults to `https://ollama.com/v1`.
+
 ## The page
 
 The agent has a page. Start the server and open it:
