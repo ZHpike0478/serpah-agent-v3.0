@@ -514,6 +514,11 @@ Liquid glass: translucent panels over a soft background, a hairline of
 light along the top edge, a shadow underneath, and everything rounded.
 Five themes, and the one you pick is remembered:
 
+The tabs — Chat, Memory, Tools, Schedule, The loop — run down a **side
+panel** on the left, and the content sits beside them. The panel is
+glass like the rest of it and it stays put while the content scrolls;
+on a narrow window it becomes a bar across the top.
+
 | | |
 |---|---|
 | **Light** | pale, cool, white glass |
