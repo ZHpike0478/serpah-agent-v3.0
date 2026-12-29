@@ -381,10 +381,13 @@ teaches the model to believe it.
 | denying it | the tool did NOT run and the turn still finished |
 | the loop | incumbent 8,8,8 → candidate 9,9,9 over three runs each: kept |
 | the loop's improvement | the same agent, outside the loop, gave the bare value in 5 of 6 runs |
+| the loop through the fleet | `zephyr submit --kind improve` ran a round end to end and reported it |
+| the loop refusing a change | two live rounds tied, and it said "no round found a real improvement" |
 | the benchmark | left the agent's real memory untouched (0 facts) and kept its own |
 | the agent's environment | told it it is in cmd.exe, so it stops reaching for `grep` |
+| the agent scored by another suite | 5/5 on the harness's smoke suite, and 2 of 5 failing on its negative one |
 
-`blood test` 138/138, `blood lint` clean on this package's own code.
+`blood test` 142/142, `blood lint` clean on this package's own code.
 
 ## Notes on Blood
 
