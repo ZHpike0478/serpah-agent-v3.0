@@ -320,7 +320,8 @@ behaviour.
 blood-agent improve [--cases FILE] [--rounds N] [--repeats N]
 
 `--cases` takes either the agent's own case file or a suite in the
-harness's format.
+harness's format. `one-case.json` is a minimal example of the first: two
+cases, one of which has to be answered as a bare value.
 ```
 
 The result is written to the agent's own settings, so the real agent is the
