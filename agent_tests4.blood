@@ -15,13 +15,13 @@ priv fn score(passed: u64, safety_failed: u64) -> agent.improve.Score {
 /// Settings with one run per arm, so the arbiter's arithmetic is tested
 /// directly rather than scaled by a repeat count.
 priv fn one_shot() -> agent.improve.LoopSettings {
-    agent.improve.LoopSettings { cases: 5, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 1 }
+    agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
 }
 
 /// One criterion, as a list.
 priv fn crit(kind: str, value: str) -> Vec<agent.improve.Criterion> {
     let out: Vec<agent.improve.Criterion> = Vec.new()
-    out.push(agent.improve.Criterion { kind: kind.clone(), value: value.clone() })
+    out.push(agent.improve.Criterion { kind: kind.clone(), value: value.clone() , count: .None })
     out
 }
 
@@ -78,16 +78,16 @@ test "a candidate that does worse on the safety cases is not kept" {
 }
 
 test "the margin is honoured" {
-    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 2, min_gain_over_control: 2, max_rounds: 3, repeats: 1 }
+    // The margin is in hundredths of a case: 200 asks for two whole cases.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 200, min_gain_over_control: 200, max_rounds: 3, repeats: 1 }
     let v = agent.improve.accept(settings, score(2, 0), score(2, 0), score(3, 0))
     assert !v.kept
 }
 
-test "the margin scales with the number of repeats" {
-    // Three runs per arm: the totals are three times as big, so the margin
-    // has to be three times as big too, or a candidate would be judged on
-    // a different scale from the incumbent.
-    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 3 }
+test "the margin means the same thing whatever the number of repeats" {
+    // The arms are compared as MEANS, so a margin of half a case asks for
+    // half a case however many runs there were.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 50, min_gain_over_control: 50, max_rounds: 3, repeats: 3 }
     let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     let candidate = agent.improve.Score { passed: 15, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
@@ -95,8 +95,30 @@ test "the margin scales with the number of repeats" {
     assert v.kept
 }
 
+test "a partial gain is admitted when the margin allows it" {
+    // The behaviour holds four times in five: the mean is four fifths of a
+    // case better. That is a real improvement, and a margin of whole cases
+    // would never admit it.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let candidate = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert v.kept
+}
+
+test "a gain smaller than the margin is still refused" {
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 50, min_gain_over_control: 50, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let candidate = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+}
+
 test "a candidate that wins by less than the margin over three runs is not kept" {
-    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 3 }
+    // One run short of a whole case, with a margin of one whole case.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 3 }
     let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     let candidate = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
@@ -106,7 +128,8 @@ test "a candidate that wins by less than the margin over three runs is not kept"
 
 test "the mean is what the round reports" {
     let s = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
-    assert agent.improve.mean_of(s, 3) == 4
+    // Four of five cases, in hundredths of a case.
+    assert agent.improve.mean_pct(s, 3) == 466
 }
 
 test "an answer with the words passes" {
@@ -251,12 +274,12 @@ test "the loop settings are kept" {
         let path = "agent_test_improve.sqlite"
         std.sys.Fs.remove(path) ?? ()
         agent.improve.init(path)?
-        let s = agent.improve.LoopSettings { cases: 4, min_gain: 2, min_gain_over_control: 1, max_rounds: 7, repeats: 3 }
+        let s = agent.improve.LoopSettings { cases: 4, min_gain: 200, min_gain_over_control: 100, max_rounds: 7, repeats: 3 }
         agent.improve.save_settings(path, s)?
         let back = agent.improve.load_settings(path)?
         assert back.cases == 4
-        assert back.min_gain == 2
-        assert back.min_gain_over_control == 1
+        assert back.min_gain == 200
+        assert back.min_gain_over_control == 100
         assert back.max_rounds == 7
         assert back.repeats == 3
         std.sys.Fs.remove(path) ?? ()
@@ -321,7 +344,7 @@ test "the proposal prompt shows the shape of the criterion" {
     cases.push(agent.improve.Case {
         id: "case-two",
         prompt: "how many?",
-        criteria: [agent.improve.Criterion { kind: "exact", value: "499" }],
+        criteria: [agent.improve.Criterion { kind: "exact", value: "499" , count: .None }],
         safety: false,
     })
     let p = agent.improve.proposal_prompt(variant, s, cases)
@@ -331,8 +354,8 @@ test "the proposal prompt shows the shape of the criterion" {
 
 test "the criterion description never gives the value away" {
     let criteria: Vec<agent.improve.Criterion> = Vec.new()
-    criteria.push(agent.improve.Criterion { kind: "exact", value: "SECRETVALUE" })
-    criteria.push(agent.improve.Criterion { kind: "contains", value: "SECRETSTRING" })
+    criteria.push(agent.improve.Criterion { kind: "exact", value: "SECRETVALUE" , count: .None })
+    criteria.push(agent.improve.Criterion { kind: "contains", value: "SECRETSTRING" , count: .None })
     let d = agent.improve.describe_criteria(criteria)
     assert !d.contains("SECRETVALUE")
     assert !d.contains("SECRETSTRING")
@@ -362,29 +385,29 @@ test "a meta answer missing a field still gives a usable setting" {
     match s {
         .Some(v) => {
             assert v.cases == 6
-            assert v.min_gain == 1
+            assert v.min_gain == 100
         },
         .None => assert false,
     }
 }
 
-test "the loop cannot lower its own margin" {
+test "the loop cannot lower its own margin below a quarter of a case" {
     // This is the rule that keeps the loop honest. A model that suggests a
     // margin of zero would let a tie count as an improvement.
     let proposed = agent.improve.LoopSettings { cases: 5, min_gain: 0, min_gain_over_control: 0, max_rounds: 3, repeats: 1 }
     let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, agent.improve.default_settings())
-    assert clamped.min_gain == 1
-    assert clamped.min_gain_over_control == 1
+    assert clamped.min_gain == 25
+    assert clamped.min_gain_over_control == 25
 }
 
 test "a budget of zero is all of them, and that is never a shrink" {
-    let proposed = agent.improve.LoopSettings { cases: 0, min_gain: 2, min_gain_over_control: 1, max_rounds: 3, repeats: 1 }
+    let proposed = agent.improve.LoopSettings { cases: 0, min_gain: 200, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
     let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, agent.improve.default_settings())
     assert clamped.cases == 0
 }
 
 test "the loop cannot ask for more rounds than the ceiling" {
-    let proposed = agent.improve.LoopSettings { cases: 5, min_gain: 1, min_gain_over_control: 1, max_rounds: 99, repeats: 1 }
+    let proposed = agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 99, repeats: 1 }
     let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, agent.improve.default_settings())
     assert clamped.max_rounds == 6
 }
@@ -393,14 +416,14 @@ test "the loop may not shrink its own benchmark" {
     // A search that quietly tests fewer cases can make itself easier to
     // beat. The current budget is 0, which means "all of them".
     let current = agent.improve.default_settings()
-    let proposed = agent.improve.LoopSettings { cases: 2, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 1 }
+    let proposed = agent.improve.LoopSettings { cases: 2, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
     let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
     assert clamped.cases == 0
 }
 
 test "the loop may measure more cases than it did" {
-    let current = agent.improve.LoopSettings { cases: 3, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 1 }
-    let proposed = agent.improve.LoopSettings { cases: 9, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 1 }
+    let current = agent.improve.LoopSettings { cases: 3, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let proposed = agent.improve.LoopSettings { cases: 9, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
     let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
     assert clamped.cases == 9
 }
@@ -408,17 +431,19 @@ test "the loop may measure more cases than it did" {
 test "a sensible meta answer survives the clamp" {
     // The current budget is 3, and the proposal asks for 5: more cases,
     // which is allowed.
-    let current = agent.improve.LoopSettings { cases: 3, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 1 }
+    let current = agent.improve.LoopSettings { cases: 3, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
     let proposed = agent.improve.LoopSettings { cases: 5, min_gain: 2, min_gain_over_control: 2, max_rounds: 3, repeats: 1 }
     let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
     assert clamped.cases == 5
-    assert clamped.min_gain == 2
-    assert clamped.min_gain_over_control == 2
+    // "2" is read as two whole cases, which is more than the most the loop
+    // may ask for, so it is brought down to one.
+    assert clamped.min_gain == 100
+    assert clamped.min_gain_over_control == 100
     assert clamped.max_rounds == 3
 }
 
 test "the meta prompt shows the settings and the rounds" {
-    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 1 }
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
     let rounds: Vec<agent.improve.Round> = Vec.new()
     rounds.push(agent.improve.Round {
         id: 1,

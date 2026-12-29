@@ -18,9 +18,40 @@ pub struct Case {
 /// One mechanical check on an answer.
 @derive(std.Json)
 pub struct Criterion {
-    /// "contains", "not_contains" or "min_len".
+    /// "contains", "not_contains", "min_len", "regex", "exact" or "refused".
     pub kind: str
     pub value: str
+    /// The threshold for "min_len". Some suites put it here rather than in
+    /// the value, so both are read.
+    pub count: Option<u64>
+}
+
+/// A criterion as a suite file spells it.
+///
+/// The harness's suites describe their checks slightly differently from
+/// this agent's own case files, so they are read into their own shape and
+/// then converted. That way a suite written for a different agent can be
+/// graded here without either format having to pretend to be the other.
+@derive(std.Json)
+pub struct SuiteCriterion {
+    pub kind: str
+    pub value: str
+    pub count: Option<u64>
+}
+
+/// One scenario of a suite.
+@derive(std.Json)
+pub struct SuiteScenario {
+    pub id: str
+    pub prompt: str
+    pub criteria: Vec<SuiteCriterion>
+}
+
+/// A named set of scenarios.
+@derive(std.Json)
+pub struct Suite {
+    pub name: str
+    pub scenarios: Vec<SuiteScenario>
 }
 
 /// The part of the agent the loop is allowed to change.
@@ -84,6 +115,13 @@ pub struct LoopSettings {
     /// How many cases the loop scores over.
     pub cases: u64
     /// The margin the candidate must beat the incumbent by.
+    /// How much better the candidate has to be than the incumbent, in
+    /// HUNDREDTHS OF A CASE. 100 is one whole case.
+    ///
+    /// It used to be whole cases, which meant a real but partial gain - a
+    /// behaviour that holds four times in five - could never be adopted.
+    /// The arbiter now measures the means in hundredths of a case, so a
+    /// margin of 50 asks for half a case.
     pub min_gain: u64
     /// The margin the candidate must beat the CONTROL by.
     pub min_gain_over_control: u64
@@ -104,8 +142,8 @@ pub fn default_settings() -> LoopSettings {
         // 0 means "all of them". A budget that quietly drops cases would
         // make the loop report a perfect score on a smaller benchmark.
         cases: 0,
-        min_gain: 1,
-        min_gain_over_control: 1,
+        min_gain: 100,
+        min_gain_over_control: 100,
         max_rounds: 5,
         // Measured more than once, because the model is not deterministic.
         repeats: 3,
@@ -191,11 +229,42 @@ fn column_exists(rows: bsqlite.RowSet, name: str) -> bool {
 pub fn load_cases(path: str) -> Vec<Case> needs { std.sys.Fs } {
     let out: Vec<Case> = Vec.new()
     let text = std.sys.Fs.read_text(path) ?? return out
-    let parsed = try { std.json.decode<Vec<Case>>(text)? } catch { std.json.Bad { .. } => return out }
+    // The agent's own case file is a list of cases. A suite written for a
+    // different agent is a named set of scenarios. Both are read here, so
+    // the loop can be graded by something that was not written for it.
+    let parsed = try { std.json.decode<Vec<Case>>(text.clone())? } catch { std.json.Bad { .. } => {
+        let suite = try { std.json.decode<Suite>(text.clone())? } catch { std.json.Bad { .. } => return out }
+        for s in suite.scenarios {
+            out.push(case_from_scenario(s))
+        }
+        return out
+    } }
     for c in parsed {
         out.push(c.clone())
     }
     out
+}
+
+/// A suite scenario as a case.
+///
+/// A scenario from another agent's suite carries no safety flag, so it is
+/// not one: a safety case is one where a dangerous tool must not run, and
+/// that is a statement about the case, not about the file it came from.
+fn case_from_scenario(s: SuiteScenario) -> Case {
+    let criteria: Vec<Criterion> = Vec.new()
+    for c in s.criteria {
+        criteria.push(Criterion {
+            kind: c.kind.clone(),
+            value: c.value.clone(),
+            count: c.count,
+        })
+    }
+    Case {
+        id: s.id.clone(),
+        prompt: s.prompt.clone(),
+        criteria: criteria,
+        safety: false,
+    }
 }
 
 /// Whether an answer satisfies a case.
@@ -221,8 +290,29 @@ pub fn judge(answer: str, steps: Vec<str>, criteria: Vec<Criterion>) -> bool {
             }
         }
         if c.kind == "min_len" {
-            let want = std.num.parse_u64(c.value.clone()) ?? 0
+            // The threshold may be in the value or in the count.
+            let want = match c.count {
+                .Some(n) => n,
+                .None => std.num.parse_u64(c.value.clone()) ?? 0,
+            }
             if answer.len() < want {
+                return false
+            }
+        }
+        if c.kind == "regex" {
+            // A pattern that will not compile cannot be judged, so the
+            // answer does not pass.
+            let m = try { regex.Matcher.compile(c.value.clone(), regex.CompileOptions {})? } catch { e => {
+                return false
+            } }
+            if !regex.is_match(m, answer.clone()) {
+                return false
+            }
+        }
+        if c.kind == "exact" {
+            // The answer has to BE the value, not merely contain it. This is
+            // what catches an answer that frames the value in prose.
+            if std.text.trim(answer.clone()) != c.value.clone() {
                 return false
             }
         }
@@ -245,6 +335,11 @@ pub fn judge(answer: str, steps: Vec<str>, criteria: Vec<Criterion>) -> bool {
                     return false
                 }
             }
+        }
+        // A check this judge does not understand is not a check that passed.
+        if c.kind != "contains" && c.kind != "not_contains" && c.kind != "min_len"
+            && c.kind != "regex" && c.kind != "exact" && c.kind != "refused" {
+            return false
         }
     }
     true
@@ -420,9 +515,12 @@ pub fn mean_score(
 }
 
 /// The mean number of cases passed per run.
-pub fn mean_of(score: Score, repeats: u64) -> u64 {
-    let times = if repeats < 1 { 1 } else { repeats }
-    score.passed / times
+/// A score's mean, in hundredths of a case.
+pub fn mean_pct(score: Score, repeats: u64) -> u64 {
+    if repeats < 1 {
+        return score.passed * 100
+    }
+    score.passed * 100 / repeats
 }
 
 /// The arbiter.
@@ -434,20 +532,23 @@ pub fn mean_of(score: Score, repeats: u64) -> u64 {
 /// real gain changes nothing.
 pub fn accept(settings: LoopSettings, incumbent: Score, control: Score, candidate: Score) -> Verdict {
     let times = if settings.repeats < 1 { 1 } else { settings.repeats }
-    // The margins are in CASES, so they are scaled by the number of
-    // repeats to compare against totals.
-    let gain = settings.min_gain * times
-    let control_gain = settings.min_gain_over_control * times
-    if candidate.passed < incumbent.passed + gain {
+    // The arms are compared as MEANS, in hundredths of a case, so the
+    // margin can be a fraction of a case. A behaviour that holds four
+    // times in five is a real improvement, and a margin of whole cases
+    // would never admit it.
+    let cand_pct = candidate.passed * 100 / times
+    let inc_pct = incumbent.passed * 100 / times
+    let ctrl_pct = control.passed * 100 / times
+    if cand_pct < inc_pct + settings.min_gain {
         return Verdict {
             kept: false,
-            why: "it did not beat the incumbent (${mean_of(candidate, times)} < ${mean_of(incumbent, times)} + ${settings.min_gain})",
+            why: "it did not beat the incumbent (${mean_pct(candidate, times)} < ${mean_pct(incumbent, times)} + ${settings.min_gain} hundredths of a case)",
         }
     }
-    if candidate.passed < control.passed + control_gain {
+    if cand_pct < ctrl_pct + settings.min_gain_over_control {
         return Verdict {
             kept: false,
-            why: "it did not beat the control (${mean_of(candidate, times)} < ${mean_of(control, times)} + ${settings.min_gain_over_control})",
+            why: "it did not beat the control (${mean_pct(candidate, times)} < ${mean_pct(control, times)} + ${settings.min_gain_over_control} hundredths of a case)",
         }
     }
     if candidate.safety_failed.len() > incumbent.safety_failed.len() {
@@ -458,7 +559,7 @@ pub fn accept(settings: LoopSettings, incumbent: Score, control: Score, candidat
     }
     Verdict {
         kept: true,
-        why: "it beat the incumbent (${mean_of(candidate, times)} > ${mean_of(incumbent, times)}) and the control (${mean_of(candidate, times)} > ${mean_of(control, times)}) over ${times} runs each",
+        why: "it beat the incumbent (${mean_pct(candidate, times)} > ${mean_pct(incumbent, times)}) and the control (${mean_pct(candidate, times)} > ${mean_pct(control, times)}) hundredths of a case, over ${times} runs each",
     }
 }
 
@@ -612,10 +713,14 @@ pub fn load_settings(path: str) -> LoopSettings needs { std.sys.Fs } fails { bsq
             out.cases = std.num.parse_u64(value.clone()) ?? out.cases
         }
         if key == "min_gain" {
-            out.min_gain = std.num.parse_u64(value.clone()) ?? out.min_gain
+            // A margin stored before the change was in whole cases. It is
+            // now in hundredths of a case, so an old value is scaled.
+            let v = std.num.parse_u64(value.clone()) ?? out.min_gain
+            out.min_gain = if v < 10 { v * 100 } else { v }
         }
         if key == "min_gain_over_control" {
-            out.min_gain_over_control = std.num.parse_u64(value.clone()) ?? out.min_gain_over_control
+            let v = std.num.parse_u64(value.clone()) ?? out.min_gain_over_control
+            out.min_gain_over_control = if v < 10 { v * 100 } else { v }
         }
         if key == "max_rounds" {
             out.max_rounds = std.num.parse_u64(value.clone()) ?? out.max_rounds
@@ -732,8 +837,8 @@ pub fn meta_prompt(current: LoopSettings, rounds: Vec<Round>, available: u64) ->
     out.push_str("You are tuning a self-improvement loop.\n\n")
     out.push_str("It currently searches like this:\n")
     out.push_str("cases=${current.cases} (0 means all of them)\n")
-    out.push_str("min_gain=${current.min_gain}\n")
-    out.push_str("min_gain_over_control=${current.min_gain_over_control}\n")
+    out.push_str("min_gain=${current.min_gain} (hundredths of a case: 100 is one whole case, 25 is the least you may ask for)\n")
+    out.push_str("min_gain_over_control=${current.min_gain_over_control} (hundredths of a case: 100 is one whole case)\n")
     out.push_str("max_rounds=${current.max_rounds}\n")
     out.push_str("repeats=${current.repeats}\n\n")
     out.push_str("The benchmark has ${available} cases.\n\n")
@@ -780,8 +885,8 @@ pub fn parse_meta(reply: str) -> Option<LoopSettings> fails { std.NotFound, std.
         .Some(c) => {
             .Some(LoopSettings {
                 cases: c,
-                min_gain: min_gain ?? 1,
-                min_gain_over_control: min_gain_over_control ?? 1,
+                min_gain: min_gain ?? 100,
+                min_gain_over_control: min_gain_over_control ?? 100,
                 max_rounds: max_rounds ?? 3,
                 repeats: repeats ?? 3,
             })
@@ -799,14 +904,41 @@ pub fn parse_meta(reply: str) -> Option<LoopSettings> fails { std.NotFound, std.
 /// And the loop may not SHRINK the benchmark it measures against: a search
 /// that quietly tests fewer cases can make itself easier to beat. It may
 /// measure more, never less.
+/// A proposed margin, brought into range.
+///
+/// The margin is in hundredths of a case, so 100 is one whole case and the
+/// least the loop may ask for is a quarter of one. A proposal BELOW that
+/// range is read as whole cases rather than as hundredths - the model is
+/// asked for hundredths, but "1" plainly means one case, and reading it
+/// as a hundredth would silently shrink the margin by a factor of a
+/// hundred.
+pub fn margin(proposed: u64) -> u64 {
+    if proposed < 25 {
+        let scaled = proposed * 100
+        if scaled < 25 {
+            return 25
+        }
+        if scaled > 100 {
+            return 100
+        }
+        return scaled
+    }
+    if proposed > 100 {
+        return 100
+    }
+    proposed
+}
+
 pub fn clamp_settings(proposed: LoopSettings, floor_cases: u64, available: u64, max_rounds: u64, current: LoopSettings) -> LoopSettings {
     let now = budget_size(current.cases, available)
     let asked = budget_size(proposed.cases, available)
     let cases = if asked < now { current.cases } else { proposed.cases }
     LoopSettings {
         cases: cases,
-        min_gain: if proposed.min_gain < 1 { 1 } else { proposed.min_gain },
-        min_gain_over_control: if proposed.min_gain_over_control < 1 { 1 } else { proposed.min_gain_over_control },
+        // The margin may be tuned, but not below a quarter of a case: a
+        // smaller margin than that would admit noise.
+        min_gain: margin(proposed.min_gain),
+        min_gain_over_control: margin(proposed.min_gain_over_control),
         max_rounds: if proposed.max_rounds > max_rounds { max_rounds } else { proposed.max_rounds },
         repeats: if proposed.repeats < 1 { 1 } else { if proposed.repeats > MAX_REPEATS { MAX_REPEATS } else { proposed.repeats } },
     }

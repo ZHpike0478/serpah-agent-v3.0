@@ -189,6 +189,9 @@ fn scheduler_loop(state: agent.api.State) -> u64 needs { http.Client, std.sys.Fs
 
 /// Ask the agent one question and print the answer.
 fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, http.Client } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader } {
+    // --quiet prints only the answer, with no step lines, so another
+    // program can read it.
+    let quiet = has_flag(args.clone(), "--quiet")
     let message = ""
     let i = 0u64
     while i < args.len() {
@@ -237,8 +240,10 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         std.sys.Stdio.write_out("--- system prompt ---\n${sys}\n--- end ---\n")?
     }
     let turn = agent.runner.run(runner_cfg, message, now, [])?
-    for step in turn.steps {
-        std.sys.Stdio.write_out("> ${step}\n")?
+    if !quiet {
+        for step in turn.steps {
+            std.sys.Stdio.write_out("> ${step}\n")?
+        }
     }
     // The command line has nobody to ask, so a turn that needed an approval
     // says so plainly rather than pretending it finished.
@@ -247,7 +252,11 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         std.sys.Stdio.write_out("approval ${id} is waiting; run the server and approve it there.\n")?
         return 3
     }
-    std.sys.Stdio.write_out("\n${turn.text}\n")?
+    if quiet {
+        std.sys.Stdio.write_out("${turn.text}\n")?
+    } else {
+        std.sys.Stdio.write_out("\n${turn.text}\n")?
+    }
     0
 }
 
