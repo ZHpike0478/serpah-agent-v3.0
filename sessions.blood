@@ -1,0 +1,188 @@
+namespace agent.sessions
+
+/// One message in a conversation.
+pub struct Message {
+    pub id: u64
+    pub session_id: str
+    pub role: str
+    pub content: str
+    pub created_at: str
+}
+
+/// The fields a new conversation is created with.
+pub struct NewSession {
+    pub id: str
+    pub title: str
+    pub now: str
+}
+
+/// The fields a new message is created with.
+pub struct NewMessage {
+    pub session_id: str
+    pub role: str
+    pub content: str
+    pub now: str
+}
+
+/// One conversation.
+pub struct Session {
+    pub id: str
+    pub title: str
+    pub created_at: str
+    pub updated_at: str
+}
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)"
+
+const MSG_SCHEMA: str = "CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)"
+
+/// Create the tables if they are not there yet.
+pub fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(MSG_SCHEMA)?
+    let rows = db.query("SELECT COUNT(*) FROM sessions")?
+    rows.len()
+}
+
+/// Start a conversation.
+pub fn create(path: str, spec: NewSession) -> Session needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(MSG_SCHEMA)?
+    let params = [
+        bsqlite.OwnedVal.text(spec.id.clone()),
+        bsqlite.OwnedVal.text(spec.title.clone()),
+        bsqlite.OwnedVal.text(spec.now.clone()),
+        bsqlite.OwnedVal.text(spec.now.clone()),
+    ]
+    db.exec_params("INSERT OR REPLACE INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)", params)?
+    Session { id: spec.id.clone(), title: spec.title.clone(), created_at: spec.now.clone(), updated_at: spec.now.clone() }
+}
+
+/// Every conversation, newest first.
+pub fn list(path: str) -> Vec<Session> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(MSG_SCHEMA)?
+    let rows = db.query("SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC")?
+    let out: Vec<Session> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(Session {
+            id: text_at(rows, r, 0),
+            title: text_at(rows, r, 1),
+            created_at: text_at(rows, r, 2),
+            updated_at: text_at(rows, r, 3),
+        })
+    }
+    out
+}
+
+/// One conversation, if it exists.
+pub fn get(path: str, id: str) -> Option<Session> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sessions = list(path)?
+    for s in sessions {
+        if s.id == id {
+            return .Some(s.clone())
+        }
+    }
+    .None
+}
+
+/// Append a message to a conversation.
+pub fn append(path: str, msg: NewMessage) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(MSG_SCHEMA)?
+    let params = [
+        bsqlite.OwnedVal.text(msg.session_id.clone()),
+        bsqlite.OwnedVal.text(msg.role.clone()),
+        bsqlite.OwnedVal.text(msg.content.clone()),
+        bsqlite.OwnedVal.text(msg.now.clone()),
+    ]
+    db.exec_params("INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)", params)?
+    db.exec_params("UPDATE sessions SET updated_at = ? WHERE id = ?", [bsqlite.OwnedVal.text(msg.now.clone()), bsqlite.OwnedVal.text(msg.session_id.clone())])?
+    db.last_insert_rowid().to_u64()
+}
+
+/// The messages of a conversation, oldest first.
+pub fn messages(path: str, session_id: str) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(MSG_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, session_id, role, content, created_at FROM messages WHERE session_id = ? ORDER BY id",
+        [bsqlite.OwnedVal.text(session_id)],
+    )?
+    let out: Vec<Message> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(Message {
+            id: int_at(rows, r, 0),
+            session_id: text_at(rows, r, 1),
+            role: text_at(rows, r, 2),
+            content: text_at(rows, r, 3),
+            created_at: text_at(rows, r, 4),
+        })
+    }
+    out
+}
+
+/// The conversation as the model sees it: the messages before this one.
+pub fn history(path: str, session_id: str, limit: u64) -> Vec<agent.model.Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let all = messages(path, session_id)?
+    let out: Vec<agent.model.Message> = Vec.new()
+    let start = 0u64
+    if all.len() > limit {
+        start = all.len() - limit
+    }
+    for i in start..all.len() {
+        let m = all[i]
+        out.push(agent.model.Message {
+            role: m.role,
+            content: .Some(m.content),
+            tool_calls: .None,
+            tool_call_id: .None,
+        })
+    }
+    out
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}

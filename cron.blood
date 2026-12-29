@@ -1,0 +1,323 @@
+namespace agent.cron
+
+/// One scheduled job.
+@derive(std.Json, Eq, Show)
+pub struct Job {
+    pub id: str
+    pub name: str
+    /// The prompt the agent is given when the job fires.
+    pub prompt: str
+    /// A shell command to run instead of asking the agent.
+    pub script: str
+    /// How often it fires.
+    pub schedule: str
+    /// Whether it fires at all.
+    pub enabled: bool
+    /// The model it uses, when it is not the agent's own.
+    pub model: str
+    /// Where its output goes: "local", "inbox".
+    pub deliver: str
+    /// When it last ran.
+    pub last_run_at: str
+    /// When it will next run.
+    pub next_run_at: str
+    /// How it went last time.
+    pub last_status: str
+    /// Why it failed, if it did.
+    pub last_error: str
+    /// How many times in a row it has failed.
+    pub failure_streak: u64
+}
+
+/// One run of a job.
+@derive(std.Json, Eq, Show)
+pub struct Run {
+    pub id: u64
+    pub job_id: str
+    pub started_at: str
+    pub finished_at: str
+    pub status: str
+    pub output: str
+    pub error: str
+}
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    script TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    deliver TEXT NOT NULL,
+    last_run_at TEXT NOT NULL,
+    next_run_at TEXT NOT NULL,
+    last_status TEXT NOT NULL,
+    last_error TEXT NOT NULL,
+    failure_streak INTEGER NOT NULL
+)"
+
+const RUN_SCHEMA: str = "CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    output TEXT NOT NULL,
+    error TEXT NOT NULL
+)"
+
+/// Create the tables if they are not there yet.
+pub fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(RUN_SCHEMA)?
+    let rows = db.query("SELECT COUNT(*) FROM jobs")?
+    rows.len()
+}
+
+/// The fields a new job is created with.
+pub struct NewJob {
+    pub id: str
+    pub name: str
+    pub prompt: str
+    pub script: str
+    pub schedule: str
+    pub enabled: bool
+    pub model: str
+    pub deliver: str
+}
+
+/// Create a job.
+pub fn create(path: str, spec: NewJob) -> Job needs { std.sys.Fs } fails { bsqlite.Error, std.NotFound } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(RUN_SCHEMA)?
+    let params = [
+        bsqlite.OwnedVal.text(spec.id.clone()),
+        bsqlite.OwnedVal.text(spec.name.clone()),
+        bsqlite.OwnedVal.text(spec.prompt.clone()),
+        bsqlite.OwnedVal.text(spec.script.clone()),
+        bsqlite.OwnedVal.text(spec.schedule.clone()),
+        bsqlite.OwnedVal.Int(if spec.enabled { 1 } else { 0 }),
+        bsqlite.OwnedVal.text(spec.model.clone()),
+        bsqlite.OwnedVal.text(spec.deliver.clone()),
+        bsqlite.OwnedVal.text(""),
+        bsqlite.OwnedVal.text(""),
+        bsqlite.OwnedVal.text(""),
+        bsqlite.OwnedVal.text(""),
+        bsqlite.OwnedVal.Int(0),
+    ]
+    db.exec_params(
+        "INSERT INTO jobs (id, name, prompt, script, schedule, enabled, model, deliver, last_run_at, next_run_at, last_status, last_error, failure_streak) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params,
+    )?
+    // The job is read back through THIS handle: opening the same database a
+    // second time while the first is open locks it against itself.
+    let rows = db.query_params(
+        "SELECT id, name, prompt, script, schedule, enabled, model, deliver, last_run_at, next_run_at, last_status, last_error, failure_streak FROM jobs WHERE id = ?",
+        [bsqlite.OwnedVal.text(spec.id.clone())],
+    )?
+    if rows.len() == 0 {
+        fail std.NotFound {}
+    }
+    job_at(rows, 0)
+}
+
+/// Every job.
+pub fn list(path: str) -> Vec<Job> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(RUN_SCHEMA)?
+    let rows = db.query("SELECT id, name, prompt, script, schedule, enabled, model, deliver, last_run_at, next_run_at, last_status, last_error, failure_streak FROM jobs ORDER BY name")?
+    let out: Vec<Job> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(job_at(rows, r))
+    }
+    out
+}
+
+/// One job, if it exists.
+pub fn get(path: str, id: str) -> Option<Job> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(RUN_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, name, prompt, script, schedule, enabled, model, deliver, last_run_at, next_run_at, last_status, last_error, failure_streak FROM jobs WHERE id = ?",
+        [bsqlite.OwnedVal.text(id.clone())],
+    )?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(job_at(rows, 0))
+}
+
+/// Set a job's enabled flag.
+pub fn set_enabled(path: str, id: str, enabled: bool) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params(
+        "UPDATE jobs SET enabled = ? WHERE id = ?",
+        [bsqlite.OwnedVal.Int(if enabled { 1 } else { 0 }), bsqlite.OwnedVal.text(id)],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// Set a job's next run.
+pub fn set_next_run(path: str, id: str, next_run_at: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params(
+        "UPDATE jobs SET next_run_at = ? WHERE id = ?",
+        [bsqlite.OwnedVal.text(next_run_at), bsqlite.OwnedVal.text(id)],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// What a run of a job was.
+pub struct RunRecord {
+    pub job_id: str
+    pub started_at: str
+    pub finished_at: str
+    pub status: str
+    pub output: str
+    pub error: str
+}
+
+/// Record how a run went.
+pub fn record_run(path: str, rec: RunRecord) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(RUN_SCHEMA)?
+    let job_id = rec.job_id.clone()
+    let params = [
+        bsqlite.OwnedVal.text(job_id.clone()),
+        bsqlite.OwnedVal.text(rec.started_at.clone()),
+        bsqlite.OwnedVal.text(rec.finished_at.clone()),
+        bsqlite.OwnedVal.text(rec.status.clone()),
+        bsqlite.OwnedVal.text(rec.output.clone()),
+        bsqlite.OwnedVal.text(rec.error.clone()),
+    ]
+    db.exec_params("INSERT INTO runs (job_id, started_at, finished_at, status, output, error) VALUES (?, ?, ?, ?, ?, ?)", params)?
+    // The streak is read through THIS handle: opening the same database a
+    // second time while the first is open can lock it against itself.
+    let streak_rows = db.query_params("SELECT failure_streak FROM jobs WHERE id = ?", [bsqlite.OwnedVal.text(job_id.clone())])?
+    let previous = streak_of_rows(streak_rows)
+    let streak = if rec.status == "ok" {
+        0
+    } else {
+        previous + 1
+    }
+    db.exec_params(
+        "UPDATE jobs SET last_run_at = ?, last_status = ?, last_error = ?, failure_streak = ? WHERE id = ?",
+        [
+            bsqlite.OwnedVal.text(rec.started_at.clone()),
+            bsqlite.OwnedVal.text(rec.status.clone()),
+            bsqlite.OwnedVal.text(rec.error.clone()),
+            bsqlite.OwnedVal.Int(streak.to_i64()),
+            bsqlite.OwnedVal.text(job_id),
+        ],
+    )?
+    db.last_insert_rowid().to_u64()
+}
+
+/// The failure streak, read from rows the caller already has.
+fn streak_of_rows(rows: bsqlite.RowSet) -> u64 {
+    if rows.len() == 0 {
+        return 0
+    }
+    match rows.cell(0, 0) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}
+
+/// A job's runs, newest first.
+pub fn runs(path: str, job_id: str, limit: u64) -> Vec<Run> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(RUN_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, job_id, started_at, finished_at, status, output, error FROM runs WHERE job_id = ? ORDER BY id DESC LIMIT ?",
+        [bsqlite.OwnedVal.text(job_id), bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    let out: Vec<Run> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(Run {
+            id: int_at(rows, r, 0),
+            job_id: text_at(rows, r, 1),
+            started_at: text_at(rows, r, 2),
+            finished_at: text_at(rows, r, 3),
+            status: text_at(rows, r, 4),
+            output: text_at(rows, r, 5),
+            error: text_at(rows, r, 6),
+        })
+    }
+    out
+}
+
+/// Delete a job and its runs.
+pub fn remove(path: str, id: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(RUN_SCHEMA)?
+    db.exec_params("DELETE FROM runs WHERE job_id = ?", [bsqlite.OwnedVal.text(id.clone())])?
+    db.exec_params("DELETE FROM jobs WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    db.total_changes().to_u64()
+}
+
+fn job_at(rows: bsqlite.RowSet, r: u64) -> Job {
+    Job {
+        id: text_at(rows, r, 0),
+        name: text_at(rows, r, 1),
+        prompt: text_at(rows, r, 2),
+        script: text_at(rows, r, 3),
+        schedule: text_at(rows, r, 4),
+        enabled: int_at(rows, r, 5) == 1,
+        model: text_at(rows, r, 6),
+        deliver: text_at(rows, r, 7),
+        last_run_at: text_at(rows, r, 8),
+        next_run_at: text_at(rows, r, 9),
+        last_status: text_at(rows, r, 10),
+        last_error: text_at(rows, r, 11),
+        failure_streak: int_at(rows, r, 12),
+    }
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}

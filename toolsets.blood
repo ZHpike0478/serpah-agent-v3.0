@@ -1,0 +1,96 @@
+namespace agent.toolsets
+
+/// A group of tools that can be switched on and off together.
+@derive(std.Json, Eq, Show)
+pub struct Toolset {
+    pub name: str
+    pub label: str
+    pub description: str
+    /// The tools in the group.
+    pub tools: Vec<str>
+    /// Whether the group is on.
+    pub enabled: bool
+}
+
+/// The toolsets this agent ships with.
+///
+/// Hermes has thirty-odd; an agent with six tools needs three. A toolset is
+/// worth having when it can be wrong on its own: a shell the agent cannot
+/// use is a different agent from one that can.
+pub fn catalogue() -> Vec<Toolset> {
+    let out: Vec<Toolset> = Vec.new()
+
+    out.push(Toolset {
+        name: "files",
+        label: "Files",
+        description: "Read, write and list files on this machine.",
+        tools: ["read_file", "write_file", "list_dir"],
+        enabled: true,
+    })
+
+    out.push(Toolset {
+        name: "shell",
+        label: "Shell",
+        description: "Run shell commands.",
+        tools: ["run_command"],
+        enabled: true,
+    })
+
+    out.push(Toolset {
+        name: "memory",
+        label: "Memory",
+        description: "Remember facts and recall them later.",
+        tools: ["remember", "recall"],
+        enabled: true,
+    })
+
+    out
+}
+
+/// The toolsets, with the on/off state applied.
+///
+/// A toolset that is not named is off: the settings list is what the agent
+/// was told it may use, so an unknown name is a mistake, not a wildcard.
+pub fn apply(catalogue: Vec<Toolset>, enabled_names: Vec<str>) -> Vec<Toolset> {
+    let out: Vec<Toolset> = Vec.new()
+    for set in catalogue {
+        let on = enabled_names.contains(set.name.clone())
+        out.push(Toolset {
+            name: set.name.clone(),
+            label: set.label.clone(),
+            description: set.description.clone(),
+            tools: set.tools.clone(),
+            enabled: on,
+        })
+    }
+    out
+}
+
+/// The tools that are on.
+///
+/// This is what the model is offered. A tool that is off is not offered, so
+/// the model cannot call it and cannot be told off for calling it.
+pub fn allowed_tools(catalogue: Vec<Toolset>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for set in catalogue {
+        if set.enabled {
+            for t in set.tools {
+                out.push(t.clone())
+            }
+        }
+    }
+    out
+}
+
+/// The tool specs for the tools that are on.
+pub fn specs_for(catalogue: Vec<Toolset>) -> Vec<agent.model.ToolSpec> fails { std.json.Bad } {
+    let allowed = allowed_tools(catalogue)
+    let all = agent.tools.specs()?
+    let out: Vec<agent.model.ToolSpec> = Vec.new()
+    for spec in all {
+        if allowed.contains(spec.function.name.clone()) {
+            out.push(spec.clone())
+        }
+    }
+    out
+}

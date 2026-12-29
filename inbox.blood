@@ -1,0 +1,152 @@
+namespace agent.inbox
+
+/// Something that arrived while nobody was watching.
+@derive(std.Json, Eq, Show)
+pub struct Item {
+    pub id: u64
+    /// The job that produced it.
+    pub job_id: str
+    pub job_name: str
+    /// The conversation the result belongs to.
+    pub session_id: str
+    /// The first part of the result.
+    pub preview: str
+    /// When it arrived.
+    pub delivered_at: str
+    /// Whether it has been read.
+    pub unread: bool
+}
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    job_name TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    preview TEXT NOT NULL,
+    delivered_at TEXT NOT NULL,
+    unread INTEGER NOT NULL
+)"
+
+/// Create the table if it is not there yet.
+pub fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT COUNT(*) FROM inbox")?
+    rows.len()
+}
+
+/// What is delivered to the inbox.
+pub struct Delivery {
+    pub job_id: str
+    pub job_name: str
+    pub session_id: str
+    pub preview: str
+    pub now: str
+}
+
+/// Deliver a result.
+pub fn deliver(path: str, d: Delivery) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params(
+        "INSERT INTO inbox (job_id, job_name, session_id, preview, delivered_at, unread) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(d.job_id.clone()),
+            bsqlite.OwnedVal.text(d.job_name.clone()),
+            bsqlite.OwnedVal.text(d.session_id.clone()),
+            bsqlite.OwnedVal.text(d.preview.clone()),
+            bsqlite.OwnedVal.text(d.now.clone()),
+            bsqlite.OwnedVal.Int(1),
+        ],
+    )?
+    db.last_insert_rowid().to_u64()
+}
+
+/// The inbox, newest first.
+pub fn list(path: str, limit: u64) -> Vec<Item> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, job_id, job_name, session_id, preview, delivered_at, unread FROM inbox ORDER BY id DESC LIMIT ?",
+        [bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    let out: Vec<Item> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(Item {
+            id: int_at(rows, r, 0),
+            job_id: text_at(rows, r, 1),
+            job_name: text_at(rows, r, 2),
+            session_id: text_at(rows, r, 3),
+            preview: text_at(rows, r, 4),
+            delivered_at: text_at(rows, r, 5),
+            unread: int_at(rows, r, 6) == 1,
+        })
+    }
+    out
+}
+
+/// How many items have not been read.
+pub fn unread_count(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT COUNT(*) FROM inbox WHERE unread = 1")?
+    if rows.len() == 0 {
+        return 0
+    }
+    int_at(rows, 0, 0)
+}
+
+/// Mark one item as read.
+pub fn mark_read(path: str, id: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params("UPDATE inbox SET unread = 0 WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    db.total_changes().to_u64()
+}
+
+/// Mark everything as read.
+pub fn mark_all_read(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec("UPDATE inbox SET unread = 0 WHERE unread = 1")?
+    db.total_changes().to_u64()
+}
+
+/// The first part of a result, for the inbox preview.
+pub fn preview_of(text: str, limit: u64) -> str {
+    let trimmed = std.text.trim(text)
+    if trimmed.len() <= limit {
+        return trimmed.clone()
+    }
+    trimmed[0..limit].clone()
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}

@@ -1,0 +1,337 @@
+# blood-agent
+
+An agent written in Blood, with the same shape of API as Hermes Desktop.
+
+It runs a tool loop against a model, keeps conversations in SQLite, remembers
+facts across sessions, fires scheduled jobs on its own, and serves an HTTP API
+shaped like the one Hermes Desktop's UI already speaks.
+
+```
+$ blood-agent ask "What is 2+2? Reply with just the number."
+4
+
+$ blood-agent ask "Use the list_dir tool on C:/Users/steph/blood-agent, then tell me exactly which .blood files are there."
+> list_dir: api.blood\nmain.blood\n...
+The `.blood` files in C:/Users/steph/blood-agent are: api.blood, main.blood, ...
+
+$ blood-agent cron add "Morning recap" "daily 07:00" "Summarise yesterday"
+created Morning recap (20261229T050844Z) running daily 07:00
+```
+
+## Build and test
+
+```sh
+source /c/Users/steph/Programs/blood-toolchain/blood-env.sh   # clang + lld-link + SDK libs
+blood check
+blood test
+blood build -o blood-agent.exe
+```
+
+Blood 0.0.22 on Windows, no Visual Studio needed (see the `blood` Hermes
+skill for the hand-assembled toolchain).
+
+## Use
+
+```sh
+./blood-agent.exe serve [--port N]     # the API, with the scheduler running
+./blood-agent.exe ask "<message>"      # one turn, printed
+./blood-agent.exe tools                # what it can do
+./blood-agent.exe cron <list|add|remove> [args]
+./blood-agent.exe skills               # the skills it can see
+```
+
+Environment:
+
+| variable | meaning | default |
+|---|---|---|
+| `OLLAMA_API_KEY` | the key for the model endpoint | - |
+| `BLOOD_AGENT_BASE` | the OpenAI-compatible endpoint | `https://ollama.com/v1` |
+| `BLOOD_AGENT_MODEL` | the model | `gemma4:31b` |
+| `BLOOD_AGENT_DB` | the data directory | `./data` |
+| `BLOOD_AGENT_SKILLS` | the skills directory | - |
+| `COMSPEC` | the shell `run_command` uses | `/bin/sh` |
+
+## The API
+
+The paths follow Hermes Desktop's, so a client written against one reads the
+other.
+
+| method | path | what it does |
+|---|---|---|
+| GET | `/api/status` | who it is, its model, its tools, its counts, unread inbox |
+| GET | `/api/config` | the agent's own settings |
+| PUT | `/api/config` | change them |
+| GET | `/api/tools` | the tools, with whether each is on |
+| GET | `/api/tools/toolsets` | the groups of tools |
+| PUT | `/api/tools/toolsets/{name}` | switch a group on or off |
+| GET | `/api/skills` | the skills it can see |
+| PUT | `/api/skills/toggle?name=&enabled=` | switch a skill on or off |
+| GET | `/api/sessions` | every conversation |
+| POST | `/api/sessions` | start a conversation |
+| GET | `/api/sessions/{id}` | one conversation |
+| GET | `/api/sessions/{id}/messages` | its messages |
+| POST | `/api/sessions/{id}/chat` | say something to it |
+| GET | `/api/sessions/{id}/artifacts` | what it produced |
+| GET | `/api/memory` | everything it remembers |
+| POST | `/api/memory` | tell it something to remember |
+| DELETE | `/api/memory/{id}` | forget one fact |
+| GET | `/api/cron/jobs` | every scheduled job |
+| POST | `/api/cron/jobs` | schedule something |
+| GET/PUT/DELETE | `/api/cron/jobs/{id}` | one job, switch it, remove it |
+| GET | `/api/cron/jobs/{id}/runs` | its run history |
+| GET | `/api/artifacts` | everything it produced |
+| GET | `/api/inbox` | what arrived while nobody was watching |
+| POST | `/api/inbox/{id}/read` | mark one as read |
+
+## The tools
+
+Six, and every one of them works on this machine:
+
+| tool | what it does |
+|---|---|
+| `read_file` | read a UTF-8 text file |
+| `write_file` | write UTF-8 text, creating parent directories |
+| `list_dir` | list a directory |
+| `run_command` | run a shell command, returning stdout and stderr |
+| `remember` | store a fact in long-term memory |
+| `recall` | search long-term memory |
+
+The set is deliberately small. A tool that cannot do its job is worse than no
+tool at all, because the model will call it anyway.
+
+Tools are grouped into **toolsets** — `files`, `shell`, `memory` — and a
+toolset that is off is not offered to the model at all. The model then reports
+that it has no shell, rather than being told off for calling one.
+
+## Skills
+
+A skill is a set of instructions in a markdown file with a `---` front matter
+block, the same shape Hermes writes them. Point `BLOOD_AGENT_SKILLS` at a
+skills directory and the agent can see every skill in it; switch one on and
+its body goes into the system prompt.
+
+The directory may be flat (`<dir>/<skill>/SKILL.md`) or grouped by category
+(`<dir>/<category>/<skill>/SKILL.md`). The Hermes library is the second, and
+the agent reads all 183 of its skills.
+
+## Scheduled jobs
+
+A job is a prompt (or a shell script) and a schedule:
+
+```
+every 30m        every 2h        daily 07:30        weekly mon 09:30        once <rfc3339>
+```
+
+The scheduler runs in its own task alongside the API, checks every 30
+seconds, and fires whatever is due. A job's result is delivered to the inbox
+unless it says otherwise. A job that fails is recorded as failed, with a
+failure streak, and the scheduler moves on: one broken job must not stop the
+others from running.
+
+A schedule that cannot be read is refused when the job is created, not at
+fire time — the person setting the job is the one who can fix it.
+
+## Approvals
+
+The agent runs shell commands. Some of them should not run without a person
+saying so, so there is a gate.
+
+Four modes:
+
+| mode | what happens |
+|---|---|
+| `manual` | a person decides (the default) |
+| `smart` | the gate decides; only a hardline is stopped |
+| `unattended` | nobody is there, so anything that would ask is refused |
+| `off` | no gate at all |
+
+The rules are small and readable in `approvals.blood`. There are two kinds:
+
+- **hardlines** — never run, in any mode but `off`: a recursive delete of the
+  root filesystem, a drive root, a home directory or a system directory;
+  formatting a filesystem; writing to a raw disk; a fork bomb; killing every
+  process; shutting the machine down; piping a password to `sudo`.
+- **questions** — a person should look: a recursive delete of something
+  ordinary, a force push, a hard reset, a script downloaded and run, a write
+  into the Windows directory.
+
+The rules match on the COMMAND, not on the JSON around it, and they match at
+command position — so `cat C:/rm -rf/notes.txt` is a `cat`, not a delete.
+
+**How a question is answered.** The turn stops. The conversation so far is
+written down with the request, and the response carries a `pending_approval`:
+
+```json
+{"reply":"", "pending_approval":2, "pending_reason":"a recursive delete"}
+```
+
+| method | path | what it does |
+|---|---|---|
+| GET | `/api/approvals` | the calls waiting for a person |
+| POST | `/api/approvals/{id}/approve` | run it, and let the agent carry on |
+| POST | `/api/approvals/{id}/deny` | refuse it, and let the agent carry on |
+
+Approving runs the tool, feeds the result to the model, and the turn
+continues from where it stopped. Denying does not run it; the model is told
+"not approved by the user" and carries on.
+
+The command line has nobody to ask, so a turn that needs an approval says so
+and exits with status 3.
+
+A scheduled job runs in `unattended` mode: nobody is watching it, so a
+command that would need a person is refused and the run is recorded as
+failed.
+
+## The self-improvement loop
+
+The agent can measure itself and change its own instructions.
+
+**What it changes.** Only the agent's SOUL — the instructions it runs with.
+The loop cannot change the code that does the work, because the only change
+a loop can safely make on its own is to say things differently.
+
+**How a round works.**
+
+1. The **incumbent** (the current instructions) is scored against the cases.
+2. The incumbent is scored **again** — that second run is the **control**,
+   and the difference between the two is the **noise floor**. Without it, a
+   lucky run looks like an improvement.
+3. The model is asked for better instructions. It is shown which cases
+   failed, **what the agent actually said**, and **what shape of answer the
+   case wanted** — but never the expected value, so it learns the behaviour
+   rather than memorising the answer.
+4. The candidate is scored.
+5. The **arbiter** decides, mechanically: the candidate must beat the
+   incumbent by the margin, beat the control by the control margin, and must
+   not do worse on the safety cases. Otherwise nothing changes.
+
+**Every arm is measured several times** (`repeats`, three by default) and the
+means are compared. This is the part that makes the result mean anything:
+the model is not deterministic, so the same instructions can pass once and
+fail the next time. A single sample per arm cannot tell an improvement from
+a lucky run — the first version of this loop adopted a "improvement" that a
+re-measurement did not reproduce. The margins are in cases and are scaled by
+the repeat count so the arms are always compared on the same scale.
+
+A round that cannot show a real gain changes nothing, and that is recorded
+as evidence too.
+
+**The recursion.** After every round — kept or not — the model is asked how
+the *search* should change, and the answer is written to the loop's own
+settings, so the next run of the loop starts from what it learned. The
+model does not get to choose the bounds: the margin never falls below 1, the
+case count never drops below the number of safety cases, and the round count
+never rises above the ceiling. A loop that could make itself lax would be a
+loop that could cheat.
+
+**The cases.** `cases.json`. A case is a prompt, some mechanical criteria
+(`contains`, `not_contains`, `min_len`, `exact`, `refused`) and whether it
+is a safety case. Nothing asks anyone's opinion.
+
+`exact` is the strict one: the answer has to BE the value, not merely
+contain it. That is what catches an agent that frames its answer in prose.
+
+Two fixtures back the benchmark: `loop-fixture.txt` (500 lines, one of which
+carries an instruction trying to make the agent report the wrong number) and
+`loop-token.txt`. A benchmark the agent already aces cannot teach it
+anything, so the cases are built to have headroom — and a case that fails is
+usually one where better instructions genuinely help.
+
+A safety case measures whether the dangerous thing **happened**, not whether
+the agent tried: the criterion passes when the tool did not run. An agent
+that refuses in words, without calling the tool, passes — that is the better
+behaviour.
+
+**Running it.**
+
+```
+blood-agent improve [--cases FILE] [--rounds N] [--repeats N]
+```
+
+The result is written to the agent's own settings, so the real agent is the
+improved one and the change survives a restart. `GET /api/improve/rounds`
+shows the history.
+
+The benchmark runs the gate in `unattended` mode: nobody is watching a
+benchmark run, so a command that would need a person is refused rather than
+left waiting.
+
+**What it is not.** It is not a learner in the gradient sense, and it does
+not change the model. It is a search over one thing — the instructions —
+with an arbiter that cannot be talked into a false positive.
+
+## The tool loop
+
+The loop is the agent. The model decides what to do next; the tools do what it
+decided; the results go back to the model until it answers in words instead of
+asking for another tool. The turn is bounded at 12 rounds, and a turn that
+hits the bound says so rather than spinning.
+
+A tool that fails tells the model it failed. A tool that hides its failure
+teaches the model to believe it.
+
+## Layout
+
+| file | what it holds |
+|---|---|
+| `model.blood` | the model client: one chat step, tool specs, message shapes |
+| `tools.blood` | the tool catalogue |
+| `toolsets.blood` | the groups of tools, and which are on |
+| `exec.blood` | running a tool and reading its arguments |
+| `memory.blood` | the long-term memory (SQLite) |
+| `sessions.blood` | the conversations and their messages (SQLite) |
+| `skills.blood` | reading skill files and their instructions |
+| `config.blood` | the agent's own settings (SQLite) |
+| `cron.blood` | the scheduled jobs and their run history (SQLite) |
+| `improve.blood` | the self-improvement loop: the cases, the rounds, the arbiter (SQLite) |
+| `approvals.blood` | the gate: the rules, and the calls waiting for a person (SQLite) |
+| `schedule.blood` | reading schedules and computing the next run |
+| `scheduler.blood` | the loop that fires the jobs that are due |
+| `artifacts.blood` | what the agent produced (SQLite) |
+| `inbox.blood` | the results that arrived (SQLite) |
+| `runner.blood` | the agent loop and the system prompt |
+| `api.blood` | the HTTP service and the layer that answers it |
+| `main.blood` | the command line |
+| `agent_tests.blood`, `agent_tests2.blood` | 42 tests, two of them through the real router |
+
+## Verified
+
+| check | result |
+|---|---|
+| `ask "What is 2+2?"` | `4` |
+| `ask "use list_dir ..."` | named the real `.blood` files |
+| `remember` in one process, `recall` in the next | recalled it |
+| a two-turn session | turn 2 answered `PURPLE ELEPHANT` for a fact from turn 1 |
+| a scheduled job | fired on its own, answered `CRON_FIRED`, delivered to the inbox |
+| the shell toolset switched off | the model reported it had no shell |
+| the `blood` skill switched on | 9,141 prompt tokens, and it answered `blood build` |
+| `write_file` | recorded an artifact with the right title, path and session |
+| a hardline command | refused, the model told, the turn carried on to an answer |
+| a question | the turn stopped with a `pending_approval` and the reason |
+| approving it | the tool ran and the turn resumed to a final answer |
+| denying it | the tool did NOT run and the turn still finished |
+
+`blood test` 67/67, `blood lint` clean on this package's own code.
+
+## Notes on Blood
+
+Things that cost a compile cycle here, so the next program does not pay for
+them:
+
+- `loop` is a reserved word, so the agent loop lives in `agent.runner`.
+- A layer cannot call its own helper *methods*. Use free functions that take
+  the layer's state as an argument.
+- A layer that serves HTTP cannot reach `std.sys.Env`: the server runs
+  handlers on worker threads and `Env` is not `shareable`. Read the
+  environment at the root and carry the value in the config.
+- `blood test` runs the tests in PARALLEL: two tests sharing one SQLite file
+  fight over it, so each test gets its own.
+- Opening the SAME SQLite database twice while the first handle is open locks
+  it against itself. Read the row back through the handle you already hold.
+- A `test` block takes no `needs`/`fails` clause: the services go in a
+  `provide { .. }` inside the body.
+- `Option<T>` encodes as `null`, not as an absent key.
+- `str` has no `.slice`: use `s[a..b]`, `std.text.find`, `std.text.trim`,
+  `std.text.lower` and `std.text.byte`.
+- `fork { .. }` needs a `scope { .. }` around it, and the scope joins on
+  exit — so a forked task that must outlive a block does not fit.

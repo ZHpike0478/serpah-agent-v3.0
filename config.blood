@@ -1,0 +1,169 @@
+namespace agent.config
+
+/// The agent's own settings.
+///
+/// Hermes keeps these in a profile directory with `config.yaml`; a Blood
+/// agent keeps them in a table, because the things it needs to remember
+/// between runs are small and named.
+@derive(std.Json, Eq, Show)
+pub struct Settings {
+    /// The model the agent talks to.
+    pub model: str
+    /// The endpoint the agent talks to.
+    pub base: str
+    /// The agent's name.
+    pub name: str
+    /// The system prompt the agent starts every turn with.
+    pub soul: str
+    /// The toolsets that are on.
+    pub toolsets: Vec<str>
+    /// The skills that are on.
+    pub skills: Vec<str>
+    /// Whether the agent writes down what it learns.
+    pub memory_enabled: bool
+    /// How many characters the agent's memory may hold.
+    pub memory_char_limit: u64
+    /// The most turns one request may take.
+    pub max_turns: u64
+    /// Whether a tool that changes the machine needs asking first.
+    pub approvals_mode: str
+}
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)"
+
+/// The settings a fresh agent starts with.
+pub fn defaults() -> Settings {
+    Settings {
+        model: "gemma4:31b",
+        base: "https://ollama.com/v1",
+        name: "Blood",
+        soul: "",
+        toolsets: ["files", "shell", "memory"],
+        skills: [],
+        memory_enabled: true,
+        memory_char_limit: 40_000,
+        max_turns: 12,
+        approvals_mode: "manual",
+    }
+}
+
+/// Read the settings, filling in anything that was never set.
+pub fn load(path: str) -> Settings needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT key, value FROM settings")?
+    let out = defaults()
+    for r in 0..rows.len() {
+        let key = text_at(rows, r, 0)
+        let value = text_at(rows, r, 1)
+        if key == "model" {
+            out.model = value.clone()
+        }
+        if key == "base" {
+            out.base = value.clone()
+        }
+        if key == "name" {
+            out.name = value.clone()
+        }
+        if key == "soul" {
+            out.soul = value.clone()
+        }
+        if key == "toolsets" {
+            out.toolsets = split_list(value.clone())
+        }
+        if key == "skills" {
+            out.skills = split_list(value.clone())
+        }
+        if key == "memory_enabled" {
+            out.memory_enabled = value == "true"
+        }
+        if key == "memory_char_limit" {
+            out.memory_char_limit = std.num.parse_u64(value.clone()) ?? 40_000
+        }
+        if key == "max_turns" {
+            out.max_turns = std.num.parse_u64(value.clone()) ?? 12
+        }
+        if key == "approvals_mode" {
+            out.approvals_mode = value.clone()
+        }
+    }
+    out
+}
+
+/// Write one setting.
+pub fn put(path: str, key: str, value: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// Write the whole settings object.
+pub fn save(path: str, s: Settings) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let n = put(path, "model", s.model.clone())?
+    put(path, "base", s.base.clone())?
+    put(path, "name", s.name.clone())?
+    put(path, "soul", s.soul.clone())?
+    put(path, "toolsets", join_list(s.toolsets.clone()))?
+    put(path, "skills", join_list(s.skills.clone()))?
+    put(path, "memory_enabled", if s.memory_enabled { "true" } else { "false" })?
+    put(path, "memory_char_limit", num_str(s.memory_char_limit))?
+    put(path, "max_turns", num_str(s.max_turns))?
+    put(path, "approvals_mode", s.approvals_mode.clone())?
+    n
+}
+
+/// A number as text.
+pub fn num_str(n: u64) -> str {
+    let b = std.text.Builder.new()
+    b.push_u64(n)
+    b.finish()
+}
+
+/// Turn a list into the one string it is stored as.
+pub fn join_list(items: Vec<str>) -> str {
+    let out = std.text.Builder.new()
+    let first = true
+    for item in items {
+        if !first {
+            out.push_str(",")
+        }
+        first = false
+        out.push_str(item)
+    }
+    out.to_str()
+}
+
+/// Turn a stored string back into a list.
+pub fn split_list(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if text.len() == 0 {
+        return out
+    }
+    for part in text.split(",") {
+        let trimmed = part.trim()
+        if trimmed.len() > 0 {
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}

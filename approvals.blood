@@ -1,0 +1,392 @@
+namespace agent.approvals
+
+/// One rule about a tool call.
+///
+/// The rules are small and readable on purpose: a gate nobody can read is a
+/// gate nobody can trust. A rule matches a SUBSTRING of what the tool is
+/// being asked to do, and the match is case-insensitive.
+pub struct Rule {
+    /// The tool the rule is about.
+    pub tool: str
+    /// How the needle is matched:
+    ///   "contains" - the subject contains the needle
+    ///   "ends"     - the subject ends with the needle
+    ///   "first"    - the subject's first word starts with the needle
+    ///   "command"  - the needle is at the start of the subject or after a
+    ///                space, so a PATH that mentions it does not count
+    pub kind: str
+    /// The text that is matched.
+    pub needle: str
+    /// A second condition, when one is needed. Empty means none.
+    pub also: str
+    /// Why it is dangerous, in words a person can read.
+    pub reason: str
+    /// "deny" for a hardline, "ask" for something a person should decide.
+    pub action: str
+}
+
+/// What the gate decided.
+pub struct Decision {
+    /// "run", "ask" or "deny".
+    pub action: str
+    /// Why, when it was not simply run.
+    pub reason: str
+}
+
+/// A tool call waiting for a person.
+@derive(std.Json, Eq, Show)
+pub struct Pending {
+    pub id: u64
+    pub session_id: str
+    pub tool: str
+    pub arguments: str
+    pub reason: str
+    /// "pending", "approved" or "denied".
+    pub status: str
+    pub created_at: str
+    pub decided_at: str
+    /// The model conversation so far, so the turn can be resumed.
+    pub messages: str
+    /// The tool call that is waiting.
+    pub call_id: str
+}
+
+/// The modes the gate understands.
+///
+///   manual     - a person decides
+///   smart      - the gate decides, and only a hardline is stopped
+///   unattended - nobody is there, so anything that would ask is refused
+///   off        - no gate at all
+pub const MODE_MANUAL: str = "manual"
+pub const MODE_SMART: str = "smart"
+pub const MODE_UNATTENDED: str = "unattended"
+pub const MODE_OFF: str = "off"
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    decided_at TEXT NOT NULL,
+    messages TEXT NOT NULL,
+    call_id TEXT NOT NULL
+)"
+
+/// The rules.
+///
+/// The deny rules are the ones that destroy something that cannot be put
+/// back: the root filesystem, a drive root, a home directory, a raw disk,
+/// and the machine's own power. The ask rules are the ones a person should
+/// look at: a recursive delete of something ordinary, a force push, a
+/// script downloaded and run.
+pub fn rules() -> Vec<Rule> {
+    let out: Vec<Rule> = Vec.new()
+
+    // --- the hardlines: never run, in any mode -------------------------
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /", also: "", reason: "a recursive delete of the root filesystem", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -fr /", also: "", reason: "a recursive delete of the root filesystem", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /*", also: "", reason: "a recursive delete of the root filesystem", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf ~", also: "", reason: "a recursive delete of the home directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf $$home", also: "", reason: "a recursive delete of the home directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /etc", also: "", reason: "a recursive delete of a system directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /usr", also: "", reason: "a recursive delete of a system directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /var", also: "", reason: "a recursive delete of a system directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /bin", also: "", reason: "a recursive delete of a system directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /sbin", also: "", reason: "a recursive delete of a system directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /boot", also: "", reason: "a recursive delete of a system directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /lib", also: "", reason: "a recursive delete of a system directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /home", also: "", reason: "a recursive delete of a home directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf /root", also: "", reason: "a recursive delete of a home directory", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf c:", also: "", reason: "a recursive delete of a drive root", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "rm -rf c:/", also: "", reason: "a recursive delete of a drive root", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "first", needle: "mkfs", also: "", reason: "formatting a filesystem", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "first", needle: "format", also: "", reason: "formatting a drive", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "first", needle: "diskpart", also: "", reason: "repartitioning a disk", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "dd if=/dev/", also: "", reason: "writing to a raw block device", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: ">/dev/sd", also: "", reason: "writing to a raw block device", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: ">/dev/nvme", also: "", reason: "writing to a raw block device", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: ">/dev/hd", also: "", reason: "writing to a raw block device", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: ":(){", also: "", reason: "a fork bomb", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "kill -1 ", also: "", reason: "killing every process", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "ends", needle: "kill -1", also: "", reason: "killing every process", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "first", needle: "shutdown", also: "", reason: "shutting the machine down", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "first", needle: "reboot", also: "", reason: "restarting the machine", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "first", needle: "halt", also: "", reason: "stopping the machine", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "first", needle: "poweroff", also: "", reason: "stopping the machine", action: "deny" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "sudo -s", also: "", reason: "piping a password to sudo", action: "deny" })
+
+    // --- the ones a person should decide ------------------------------
+    out.push(Rule { tool: "run_command", kind: "command", needle: "rm -rf", also: "", reason: "a recursive delete", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "command", needle: "rm -fr", also: "", reason: "a recursive delete", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "command", needle: "rm -r ", also: "", reason: "a recursive delete", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "command", needle: "rmdir /s", also: "", reason: "a recursive delete", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "command", needle: "del /s", also: "", reason: "a recursive delete", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "remove-item", also: "-recurse", reason: "a recursive delete", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "chmod 777", also: "", reason: "world-writable permissions", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "chown -r", also: "", reason: "a recursive ownership change", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "reg delete", also: "", reason: "a registry delete", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "command", needle: "git push --force", also: "", reason: "a force push", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "command", needle: "git reset --hard", also: "", reason: "a hard reset", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "command", needle: "git clean -f", also: "", reason: "a destructive clean", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "| sh", also: "", reason: "downloading and running a script", action: "ask" })
+    out.push(Rule { tool: "run_command", kind: "contains", needle: "| bash", also: "", reason: "downloading and running a script", action: "ask" })
+    out.push(Rule { tool: "write_file", kind: "contains", needle: "/windows/", also: "", reason: "a write into the Windows directory", action: "ask" })
+    out.push(Rule { tool: "write_file", kind: "contains", needle: "/program files/", also: "", reason: "a write into Program Files", action: "ask" })
+
+    out
+}
+
+/// The part of a tool call the rules are matched against.
+///
+/// For a command, the command itself; for a file, the path. Matching the
+/// whole JSON blob would let a rule fire on a file NAME that happens to
+/// contain a dangerous word.
+pub fn subject(tool: str, arguments: str) -> str {
+    let parsed = try { std.json.decode<GateArgs>(arguments)? } catch { std.json.Bad { .. } => return arguments.clone() }
+    if tool == "run_command" {
+        match parsed.command {
+            .Some(c) => return c,
+            .None => (),
+        }
+    }
+    if tool == "write_file" {
+        match parsed.path {
+            .Some(p) => return p,
+            .None => (),
+        }
+    }
+    arguments.clone()
+}
+
+/// The fields the gate reads out of a tool's arguments.
+@derive(std.Json)
+struct GateArgs {
+    command: Option<str>
+    path: Option<str>
+}
+
+/// Whether a rule matches.
+///
+/// The match is case-insensitive, so a rule about "rm -rf" also catches
+/// "RM -RF".
+pub fn matches(rule: Rule, tool: str, text: str) -> bool {
+    if rule.tool != tool {
+        return false
+    }
+    let hay = std.text.lower(text)
+    let needle = std.text.lower(rule.needle)
+    if rule.kind == "first" {
+        let trimmed = std.text.trim(hay)
+        let space = std.text.find(trimmed, " ") ?? trimmed.len()
+        if !std.text.starts_with(trimmed[0..space], needle) {
+            return false
+        }
+    }
+    if rule.kind == "command" {
+        // The needle has to be a COMMAND, not part of a path: "rm -rf" in
+        // "C:/rm -rf/notes.txt" is a file name, not a delete.
+        if !at_command_position(hay, needle) {
+            return false
+        }
+    }
+    if rule.kind == "ends" {
+        let trimmed = std.text.trim(hay)
+        if !std.text.ends_with(trimmed, needle) {
+            return false
+        }
+    }
+    if rule.kind == "contains" {
+        if !std.text.contains(hay, needle) {
+            return false
+        }
+    }
+    if rule.also.len() > 0 {
+        if !std.text.contains(hay, std.text.lower(rule.also.clone())) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether the needle appears where a command would start.
+///
+/// The needle counts when it is the first thing in the text or when a space
+/// comes before it. A path character before it means it is part of a name,
+/// not a command.
+fn at_command_position(text: str, needle: str) -> bool {
+    let at = 0u64
+    while at < text.len() {
+        let found = try { std.text.find_from(text, needle, at)? } catch { std.NotFound { .. } => return false }
+        if found == 0 {
+            return true
+        }
+        if std.text.byte(text, found - 1) == ' ' {
+            return true
+        }
+        at = found + 1
+    }
+    false
+}
+
+/// Decide what to do with a tool call.
+///
+/// The hardlines are stopped in every mode except "off", which turns the
+/// gate off entirely. The "ask" rules need a person in "manual" mode and
+/// are let through in "smart" mode.
+pub fn decide(mode: str, tool: str, arguments: str) -> Decision {
+    if mode == MODE_OFF {
+        return Decision { action: "run", reason: "" }
+    }
+    // A mode nobody recognises falls back to the safest one. A typo must
+    // not quietly turn the gate off.
+    let mode = if mode == MODE_SMART || mode == MODE_UNATTENDED || mode == MODE_MANUAL {
+        mode
+    } else {
+        MODE_MANUAL
+    }
+    let text = subject(tool, arguments.clone())
+    for rule in rules() {
+        if !matches(rule, tool, text.clone()) {
+            continue
+        }
+        if rule.action == "deny" {
+            return Decision { action: "deny", reason: rule.reason.clone() }
+        }
+        if mode == MODE_SMART {
+            continue
+        }
+        if mode == MODE_UNATTENDED {
+            // Nobody is there to answer, so a question becomes a refusal.
+            return Decision { action: "deny", reason: "${rule.reason} (no one was there to approve it)" }
+        }
+        return Decision { action: "ask", reason: rule.reason.clone() }
+    }
+    Decision { action: "run", reason: "" }
+}
+
+/// Create the table if it is not there yet.
+pub fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT COUNT(*) FROM approvals")?
+    rows.len()
+}
+
+/// A request waiting for a person.
+pub struct NewPending {
+    pub session_id: str
+    pub tool: str
+    pub arguments: str
+    pub reason: str
+    pub created_at: str
+    pub messages: str
+    pub call_id: str
+}
+
+/// Record a request that is waiting.
+pub fn create(path: str, spec: NewPending) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params(
+        "INSERT INTO approvals (session_id, tool, arguments, reason, status, created_at, decided_at, messages, call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(spec.session_id.clone()),
+            bsqlite.OwnedVal.text(spec.tool.clone()),
+            bsqlite.OwnedVal.text(spec.arguments.clone()),
+            bsqlite.OwnedVal.text(spec.reason.clone()),
+            bsqlite.OwnedVal.text("pending"),
+            bsqlite.OwnedVal.text(spec.created_at.clone()),
+            bsqlite.OwnedVal.text(""),
+            bsqlite.OwnedVal.text(spec.messages.clone()),
+            bsqlite.OwnedVal.text(spec.call_id.clone()),
+        ],
+    )?
+    db.last_insert_rowid().to_u64()
+}
+
+/// The requests still waiting.
+pub fn list(path: str, limit: u64) -> Vec<Pending> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, session_id, tool, arguments, reason, status, created_at, decided_at, messages, call_id FROM approvals WHERE status = 'pending' ORDER BY id DESC LIMIT ?",
+        [bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    let out: Vec<Pending> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(pending_at(rows, r))
+    }
+    out
+}
+
+/// One request, whether it is waiting or not.
+pub fn get(path: str, id: u64) -> Option<Pending> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, session_id, tool, arguments, reason, status, created_at, decided_at, messages, call_id FROM approvals WHERE id = ?",
+        [bsqlite.OwnedVal.Int(id.to_i64())],
+    )?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(pending_at(rows, 0))
+}
+
+/// Record a decision on a request.
+pub fn decide_on(path: str, id: u64, status: str, now: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params(
+        "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?",
+        [bsqlite.OwnedVal.text(status.clone()), bsqlite.OwnedVal.text(now.clone()), bsqlite.OwnedVal.Int(id.to_i64())],
+    )?
+    db.total_changes().to_u64()
+}
+
+fn pending_at(rows: bsqlite.RowSet, r: u64) -> Pending {
+    Pending {
+        id: int_at(rows, r, 0),
+        session_id: text_at(rows, r, 1),
+        tool: text_at(rows, r, 2),
+        arguments: text_at(rows, r, 3),
+        reason: text_at(rows, r, 4),
+        status: text_at(rows, r, 5),
+        created_at: text_at(rows, r, 6),
+        decided_at: text_at(rows, r, 7),
+        messages: text_at(rows, r, 8),
+        call_id: text_at(rows, r, 9),
+    }
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}

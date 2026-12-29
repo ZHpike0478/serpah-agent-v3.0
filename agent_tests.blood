@@ -1,0 +1,258 @@
+namespace agent_tests
+
+/// Each test gets its OWN ledger file: `blood test` runs the tests in
+/// parallel, and two tests writing one SQLite file fight over it.
+fn suite_for(name: str) -> str {
+    "agent_test_${name}.sqlite"
+}
+
+/// Remove a file, ignoring the case where it is not there.
+fn drop_file(path: str) needs { std.sys.Fs } {
+    // The file may not be there; that is the normal case for a test that
+    // has not run yet.
+    std.sys.Fs.remove(path) ?? ()
+}
+
+fn reset(path: str) needs { std.sys.Fs } {
+    drop_file(path)
+}
+
+test "a tool spec names its arguments" {
+    let spec = agent.model.spec("echo", "echo a value", "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}")?
+    assert spec.type == "function"
+    assert spec.function.name == "echo"
+    assert spec.function.description == "echo a value"
+}
+
+test "the catalogue has the six tools" {
+    let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
+    assert names.len() == 6
+    assert names.contains("read_file")
+    assert names.contains("write_file")
+    assert names.contains("list_dir")
+    assert names.contains("run_command")
+    assert names.contains("remember")
+    assert names.contains("recall")
+}
+
+test "a tool call's arguments are read" {
+    let args = agent.exec.parse_args("{\"path\":\"C:/tmp/x\",\"content\":\"hello\"}")
+    assert args is .Some
+    match args {
+        .Some(a) => {
+            assert a.path == .Some("C:/tmp/x")
+            assert a.content == .Some("hello")
+        },
+        .None => {},
+    }
+}
+
+test "malformed arguments are refused, not fatal" {
+    assert agent.exec.parse_args("{not json") is .None
+}
+
+test "an unknown tool says so" {
+    provide { std.sys.Host } {
+        let ctx = agent.exec.Context { mem_path: "agent_test_mem.sqlite", now: "now", shell: "cmd.exe", artifact_db: "agent_test_art3.sqlite", session_id: "s1" }
+        let outcome = agent.exec.run("no_such_tool", "{}", ctx)
+        assert !outcome.ok
+        assert outcome.text.contains("unknown tool")
+    }
+}
+
+test "the memory keeps a fact and finds it again" {
+    provide { std.sys.Host } {
+        let path = "agent_test_mem.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        let id = agent.memory.remember(path, "the sky is green", "now")?
+        assert id > 0
+        let facts = agent.memory.all(path)?
+        assert facts.len() == 1
+        let hits = agent.memory.search(path, "sky")?
+        assert hits.len() == 1
+        assert hits[0].text == "the sky is green"
+        // A word that is not there finds nothing.
+        let misses = agent.memory.search(path, "purple")?
+        assert misses.len() == 0
+        // And the fact can be forgotten.
+        let n = agent.memory.forget(path, id)?
+        assert n == 1
+        assert agent.memory.all(path)?.len() == 0
+        drop_file(path)
+    }
+}
+
+test "the memory digest is empty when there is nothing to remember" {
+    provide { std.sys.Host } {
+        let path = "agent_test_mem2.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        assert agent.memory.digest(path)? == ""
+        agent.memory.remember(path, "a fact", "now")?
+        let digest = agent.memory.digest(path)?
+        assert digest.contains("a fact")
+        drop_file(path)
+    }
+}
+
+test "a conversation keeps its messages" {
+    provide { std.sys.Host } {
+        let db = suite_for("conv")
+        reset(db)
+        agent.sessions.init(db)?
+        let s = agent.sessions.create(db, agent.sessions.NewSession { id: "s1", title: "The first one", now: "now" })?
+        assert s.id == "s1"
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "s1", role: "user", content: "hello", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "s1", role: "assistant", content: "hi", now: "now" })?
+        let messages = agent.sessions.messages(db, "s1")?
+        assert messages.len() == 2
+        assert messages[0].role == "user"
+        assert messages[0].content == "hello"
+        assert messages[1].content == "hi"
+        reset(db)
+    }
+}
+
+test "a conversation's messages are its own, not another's" {
+    provide { std.sys.Host } {
+        let db = suite_for("own")
+        reset(db)
+        agent.sessions.init(db)?
+        agent.sessions.create(db, agent.sessions.NewSession { id: "s1", title: "One", now: "now" })?
+        agent.sessions.create(db, agent.sessions.NewSession { id: "s2", title: "Two", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "s1", role: "user", content: "for s1", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "s2", role: "user", content: "for s2", now: "now" })?
+        assert agent.sessions.messages(db, "s1")?.len() == 1
+        assert agent.sessions.messages(db, "s2")?.len() == 1
+        assert agent.sessions.messages(db, "s1")?[0].content == "for s1"
+        assert agent.sessions.messages(db, "s2")?[0].content == "for s2"
+        reset(db)
+    }
+}
+
+test "a missing conversation is not found" {
+    provide { std.sys.Host } {
+        let db = suite_for("missing")
+        reset(db)
+        agent.sessions.init(db)?
+        assert agent.sessions.get(db, "nope")? is .None
+        reset(db)
+    }
+}
+
+test "the conversation history is what the model would see" {
+    provide { std.sys.Host } {
+        let db = suite_for("history")
+        reset(db)
+        agent.sessions.init(db)?
+        agent.sessions.create(db, agent.sessions.NewSession { id: "s1", title: "One", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "s1", role: "user", content: "one", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "s1", role: "assistant", content: "two", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "s1", role: "user", content: "three", now: "now" })?
+        let history = agent.sessions.history(db, "s1", 2)?
+        assert history.len() == 2
+        assert history[0].content == .Some("two")
+        assert history[1].content == .Some("three")
+        reset(db)
+    }
+}
+
+test "the system prompt names the agent and its tools" {
+    let cfg = agent.runner.Config {
+        base: "https://example.invalid",
+        key: "k",
+        model: "m",
+        mem_path: "x",
+        name: "Blood",
+        shell: "cmd.exe",
+        soul: "",
+        skills: "",
+        toolsets: ["files", "shell", "memory"],
+        artifact_db: "agent_test_art.sqlite",
+        session_id: "s1",
+        approvals_mode: "off",
+        approval_db: "agent_test_appr.sqlite",
+    }
+    let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
+    let prompt = agent.runner.system_prompt(cfg, names, "")
+    assert prompt.contains("You are Blood")
+    assert prompt.contains("read_file")
+    assert prompt.contains("run_command")
+}
+
+test "the system prompt carries what the agent remembers" {
+    let cfg = agent.runner.Config {
+        base: "https://example.invalid",
+        key: "k",
+        model: "m",
+        mem_path: "x",
+        name: "Blood",
+        shell: "cmd.exe",
+        soul: "",
+        skills: "",
+        toolsets: ["files", "shell", "memory"],
+        artifact_db: "agent_test_art.sqlite",
+        session_id: "s1",
+        approvals_mode: "off",
+        approval_db: "agent_test_appr.sqlite",
+    }
+    let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
+    let prompt = agent.runner.system_prompt(cfg, names, "What I remember:\n- a fact\n")
+    assert prompt.contains("a fact")
+}
+
+test "the model's tool calls are read out of the answer" {
+    let raw = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"C:/x\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}"
+    let resp = agent.model.chat_from(raw)?
+    let calls = agent.model.calls_of(resp)
+    assert calls.len() == 1
+    assert calls[0].function.name == "read_file"
+    assert agent.model.text_of(resp) == ""
+}
+
+test "the model's plain answer is read out of the answer" {
+    let raw = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello\",\"tool_calls\":null},\"finish_reason\":\"stop\"}]}"
+    let resp = agent.model.chat_from(raw)?
+    assert agent.model.text_of(resp) == "hello"
+    assert agent.model.calls_of(resp).len() == 0
+}
+
+test "a message is read back only for its own conversation" {
+    provide { std.sys.Host } {
+        let db = suite_for("filter")
+        reset(db)
+        agent.sessions.init(db)?
+        agent.sessions.create(db, agent.sessions.NewSession { id: "a", title: "A", now: "now" })?
+        agent.sessions.create(db, agent.sessions.NewSession { id: "b", title: "B", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "a", role: "user", content: "only mine", now: "now" })?
+        agent.sessions.append(db, agent.sessions.NewMessage { session_id: "b", role: "user", content: "not mine", now: "now" })?
+        // The WHERE clause binds a parameter: a query that forgets to bind it
+        // would return every message, or none.
+        let mine = agent.sessions.messages(db, "a")?
+        assert mine.len() == 1
+        assert mine[0].content == "only mine"
+        let theirs = agent.sessions.messages(db, "b")?
+        assert theirs.len() == 1
+        assert theirs[0].content == "not mine"
+        reset(db)
+    }
+}
+
+test "the API answers a status request" {
+    provide { http.Client.Host, agent.api.AgentLayer(agent.api.shared_state(agent.api.default_state())), agent.api.Agent.App, http.Call.Loopback } {
+        let api = agent.api.Agent.Client { base: "http://local" }
+        let status = api.status()?
+        assert status.agent == "Blood"
+        assert status.tools.len() == 6
+    }
+}
+
+test "the API lists the agent's tools" {
+    provide { http.Client.Host, agent.api.AgentLayer(agent.api.shared_state(agent.api.default_state())), agent.api.Agent.App, http.Call.Loopback } {
+        let api = agent.api.Agent.Client { base: "http://local" }
+        let tools = api.tools()?
+        assert tools.len() == 6
+        assert tools[0].name == "read_file"
+    }
+}

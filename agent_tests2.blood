@@ -1,0 +1,319 @@
+namespace agent_tests2
+
+/// The schedule, or the test fails.
+priv fn sched(text: str) -> agent.schedule.Schedule fails { std.NotFound, std.Overflow, std.Malformed } {
+    let parsed = agent.schedule.parse(text)?
+    match parsed {
+        .Some(s) => s,
+        .None => fail std.NotFound {},
+    }
+}
+
+/// The failure streak of a job, read from the job itself.
+priv fn streak_of(path: str, id: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let job = agent.cron.get(path, id)?
+    match job {
+        .Some(j) => j.failure_streak,
+        .None => 0,
+    }
+}
+
+/// Remove a file, ignoring the case where it is not there.
+priv fn drop_file(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+}
+
+test "an interval schedule is read" {
+    let s = sched("every 30m")?
+    assert s.kind == "every"
+    assert s.minutes == 30
+}
+
+test "an interval schedule in hours is read" {
+    let s = sched("every 2h")?
+    assert s.minutes == 120
+}
+
+test "a daily schedule is read" {
+    let s = sched("daily 07:30")?
+    assert s.kind == "daily"
+    assert s.hour == 7
+    assert s.minute == 30
+}
+
+test "a weekly schedule is read" {
+    let s = sched("weekly mon 09:30")?
+    assert s.kind == "weekly"
+    assert s.weekday == 1
+    assert s.hour == 9
+    assert s.minute == 30
+}
+
+test "a schedule nobody can read is refused" {
+    assert agent.schedule.parse("whenever")? is .None
+    assert agent.schedule.parse("")? is .None
+    assert agent.schedule.parse("daily 99:99")? is .None
+    assert agent.schedule.parse("every 0m")? is .None
+}
+
+test "an interval runs again after its interval" {
+    provide { std.sys.Host } {
+        let s = sched("every 15m")?
+        // 2026-12-29T05:00:00Z, fifteen minutes later.
+        let now = std.time.parse_rfc3339("2026-12-29T05:00:00Z")?.ns
+        let next = agent.schedule.next_run(s, 0, now)?
+        assert next == "2026-12-29T05:15:00Z"
+    }
+}
+
+test "a job that already ran is scheduled from its last run" {
+    provide { std.sys.Host } {
+        let s = sched("every 10m")?
+        let last = std.time.parse_rfc3339("2026-12-29T05:00:00Z")?.ns
+        let now = std.time.parse_rfc3339("2026-12-29T05:05:00Z")?.ns
+        let next = agent.schedule.next_run(s, last, now)?
+        assert next == "2026-12-29T05:10:00Z"
+    }
+}
+
+test "the toolset catalogue has the three groups" {
+    let sets = agent.toolsets.catalogue()
+    assert sets.len() == 3
+    assert sets[0].name == "files"
+    assert sets[1].name == "shell"
+    assert sets[2].name == "memory"
+}
+
+test "a toolset that is off gives no tools" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files"])
+    let allowed = agent.toolsets.allowed_tools(sets)
+    assert allowed.len() == 3
+    assert allowed.contains("read_file")
+    assert !allowed.contains("run_command")
+}
+
+test "a toolset that is not named is off" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), [])
+    assert agent.toolsets.allowed_tools(sets).len() == 0
+}
+
+test "the tools that are off are not offered to the model" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "memory"])
+    let specs = agent.toolsets.specs_for(sets)?
+    assert specs.len() == 5
+    for s in specs {
+        assert s.function.name != "run_command"
+    }
+}
+
+test "a skill file is read" {
+    let text = "---\nname: my-skill\ndescription: Does a thing.\nversion: 1.0.0\n---\n\nThe body of the skill.\n"
+    let s = agent.skills.parse(text, "local")?
+    assert s.name == "my-skill"
+    assert s.description == "Does a thing."
+    assert s.body.contains("The body of the skill.")
+    assert !s.body.contains("version:")
+}
+
+test "a skill without front matter is still read" {
+    let s = agent.skills.parse("Just a body.", "local")?
+    assert s.name == ""
+    assert s.body == "Just a body."
+}
+
+test "the enabled skills become instructions" {
+    let on = agent.skills.Skill { name: "one", description: "d", body: "Do this.", enabled: true, provenance: "local" }
+    let off = agent.skills.Skill { name: "two", description: "d", body: "Do that.", enabled: false, provenance: "local" }
+    let text = agent.skills.instructions([on, off])
+    assert text.contains("Do this.")
+    assert !text.contains("Do that.")
+}
+
+test "no skills means no instructions" {
+    assert agent.skills.instructions([]) == ""
+}
+
+test "the settings keep what they are given" {
+    provide { std.sys.Host } {
+        let path = "agent_test_config.sqlite"
+        drop_file(path)
+        let s = agent.config.Settings {
+            model: "glm-5.4",
+            base: "https://example.invalid",
+            name: "Tester",
+            soul: "Be brief.",
+            toolsets: ["files"],
+            skills: ["one"],
+            memory_enabled: false,
+            memory_char_limit: 1234,
+            max_turns: 5,
+            approvals_mode: "ask",
+        }
+        agent.config.save(path, s)?
+        let back = agent.config.load(path)?
+        assert back.model == "glm-5.4"
+        assert back.name == "Tester"
+        assert back.soul == "Be brief."
+        assert back.toolsets.len() == 1
+        assert back.toolsets[0] == "files"
+        assert back.skills[0] == "one"
+        assert !back.memory_enabled
+        assert back.memory_char_limit == 1234
+        assert back.max_turns == 5
+        drop_file(path)
+    }
+}
+
+test "a scheduled job is kept" {
+    provide { std.sys.Host } {
+        let path = "agent_test_cron.sqlite"
+        drop_file(path)
+        agent.cron.init(path)?
+        let job = agent.cron.create(path, agent.cron.NewJob {
+            id: "j1",
+            name: "Morning",
+            prompt: "Say good morning",
+            script: "",
+            schedule: "daily 07:00",
+            enabled: true,
+            model: "gemma4:31b",
+            deliver: "inbox",
+        })?
+        assert job.name == "Morning"
+        assert job.schedule == "daily 07:00"
+        assert job.enabled
+        let jobs = agent.cron.list(path)?
+        assert jobs.len() == 1
+        let found = agent.cron.get(path, "j1")?
+        assert found is .Some
+        assert agent.cron.get(path, "nope")? is .None
+        drop_file(path)
+    }
+}
+
+test "a job can be switched off" {
+    provide { std.sys.Host } {
+        let path = "agent_test_cron2.sqlite"
+        drop_file(path)
+        agent.cron.init(path)?
+        agent.cron.create(path, agent.cron.NewJob {
+            id: "j1",
+            name: "Job",
+            prompt: "p",
+            script: "",
+            schedule: "every 1h",
+            enabled: true,
+            model: "m",
+            deliver: "inbox",
+        })?
+        agent.cron.set_enabled(path, "j1", false)?
+        let job = agent.cron.get(path, "j1")?
+        assert job is .Some
+        match job {
+            .Some(j) => assert !j.enabled,
+            .None => {},
+        }
+        drop_file(path)
+    }
+}
+
+test "a run is recorded and the streak counted" {
+    provide { std.sys.Host } {
+        let path = "agent_test_cron3.sqlite"
+        drop_file(path)
+        agent.cron.init(path)?
+        agent.cron.create(path, agent.cron.NewJob {
+            id: "j1",
+            name: "Job",
+            prompt: "p",
+            script: "",
+            schedule: "every 1h",
+            enabled: true,
+            model: "m",
+            deliver: "inbox",
+        })?
+        agent.cron.record_run(path, agent.cron.RunRecord { job_id: "j1", started_at: "t0", finished_at: "t1", status: "ok", output: "all good", error: "" })?
+        assert streak_of(path, "j1")? == 0
+        agent.cron.record_run(path, agent.cron.RunRecord { job_id: "j1", started_at: "t1", finished_at: "t2", status: "failed", output: "", error: "it broke" })?
+        assert streak_of(path, "j1")? == 1
+        agent.cron.record_run(path, agent.cron.RunRecord { job_id: "j1", started_at: "t2", finished_at: "t3", status: "failed", output: "", error: "it broke" })?
+        assert streak_of(path, "j1")? == 2
+        let runs = agent.cron.runs(path, "j1", 10)?
+        assert runs.len() == 3
+        assert runs[0].status == "failed"
+        drop_file(path)
+    }
+}
+
+test "a job is removed with its runs" {
+    provide { std.sys.Host } {
+        let path = "agent_test_cron4.sqlite"
+        drop_file(path)
+        agent.cron.init(path)?
+        agent.cron.create(path, agent.cron.NewJob {
+            id: "j1",
+            name: "Job",
+            prompt: "p",
+            script: "",
+            schedule: "every 1h",
+            enabled: true,
+            model: "m",
+            deliver: "inbox",
+        })?
+        agent.cron.record_run(path, agent.cron.RunRecord { job_id: "j1", started_at: "t0", finished_at: "t1", status: "ok", output: "out", error: "" })?
+        agent.cron.remove(path, "j1")?
+        assert agent.cron.list(path)?.len() == 0
+        assert agent.cron.runs(path, "j1", 10)?.len() == 0
+        drop_file(path)
+    }
+}
+
+test "an artifact is recorded and counted in versions" {
+    provide { std.sys.Host } {
+        let path = "agent_test_art.sqlite"
+        drop_file(path)
+        agent.artifacts.init(path)?
+        let first = agent.artifacts.record(path, agent.artifacts.NewArtifact { id: "a1", kind: "file", title: "Report", value: "C:/tmp/report.md", session_id: "s1", now: "now" })?
+        assert first.versions == 1
+        let second = agent.artifacts.record(path, agent.artifacts.NewArtifact { id: "a1", kind: "file", title: "Report", value: "C:/tmp/report.md", session_id: "s1", now: "later" })?
+        assert second.versions == 2
+        assert agent.artifacts.list(path)?.len() == 1
+        drop_file(path)
+    }
+}
+
+test "an artifact belongs to its conversation" {
+    provide { std.sys.Host } {
+        let path = "agent_test_art2.sqlite"
+        drop_file(path)
+        agent.artifacts.init(path)?
+        agent.artifacts.record(path, agent.artifacts.NewArtifact { id: "a1", kind: "file", title: "One", value: "C:/1", session_id: "s1", now: "now" })?
+        agent.artifacts.record(path, agent.artifacts.NewArtifact { id: "a2", kind: "file", title: "Two", value: "C:/2", session_id: "s2", now: "now" })?
+        assert agent.artifacts.for_session(path, "s1")?.len() == 1
+        assert agent.artifacts.for_session(path, "s2")?.len() == 1
+        drop_file(path)
+    }
+}
+
+test "the inbox keeps what arrived" {
+    provide { std.sys.Host } {
+        let path = "agent_test_inbox.sqlite"
+        drop_file(path)
+        agent.inbox.init(path)?
+        agent.inbox.deliver(path, agent.inbox.Delivery { job_id: "j1", job_name: "Morning", session_id: "cron-j1", preview: "Good morning", now: "now" })?
+        let items = agent.inbox.list(path, 50)?
+        assert items.len() == 1
+        assert items[0].job_name == "Morning"
+        assert items[0].unread
+        assert agent.inbox.unread_count(path)? == 1
+        agent.inbox.mark_read(path, items[0].id)?
+        assert agent.inbox.unread_count(path)? == 0
+        drop_file(path)
+    }
+}
+
+test "an inbox preview is cut short" {
+    assert agent.inbox.preview_of("short", 100) == "short"
+    let long = agent.inbox.preview_of("0123456789", 4)
+    assert long == "0123"
+}

@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/blood_agent
+
+# The agent data directory is local state, never in the repo.
+data/
+*.sqlite

@@ -1,0 +1,204 @@
+namespace agent.schedule
+
+/// A schedule, in the shapes an agent is asked for.
+pub struct Schedule {
+    /// "every" for an interval, "daily" for a time of day, "weekly" for a
+    /// weekday and time, "once" for a single moment.
+    pub kind: str
+    /// The interval in minutes, for "every".
+    pub minutes: u64
+    /// The hour of day, for "daily" and "weekly".
+    pub hour: u64
+    /// The minute of the hour, for "daily" and "weekly".
+    pub minute: u64
+    /// The weekday (0 = Sunday), for "weekly".
+    pub weekday: u64
+    /// The moment, for "once".
+    pub run_at: str
+}
+
+/// Parse a schedule written the way a person writes it.
+///
+/// The forms are the ones an agent actually needs: `every 30m`, `daily 07:00`,
+/// `weekly mon 09:30`, `once 2026-12-29T15:00:00Z`. A schedule nobody can
+/// read is a schedule nobody can fix.
+pub fn parse(text: str) -> Option<Schedule> fails { std.NotFound, std.Overflow, std.Malformed } {
+    let trimmed = std.text.trim(text)
+    if trimmed.len() == 0 {
+        return .None
+    }
+    if std.text.starts_with(trimmed, "every ") {
+        return parse_every(after(trimmed, "every "))?
+    }
+    if std.text.starts_with(trimmed, "daily ") {
+        return parse_daily(after(trimmed, "daily "))?
+    }
+    if std.text.starts_with(trimmed, "weekly ") {
+        return parse_weekly(after(trimmed, "weekly "))?
+    }
+    if std.text.starts_with(trimmed, "once ") {
+        return .Some(Schedule { kind: "once", minutes: 0, hour: 0, minute: 0, weekday: 0, run_at: after(trimmed, "once ") })
+    }
+    .None
+}
+
+/// The part of a string after a prefix.
+fn after(text: str, prefix: str) -> str {
+    let cut = prefix.len()
+    if text.len() <= cut {
+        return ""
+    }
+    std.text.trim(text[cut..text.len()])
+}
+
+/// `30m`, `2h` or `45` (minutes).
+fn parse_every(text: str) -> Option<Schedule> fails { std.Overflow, std.Malformed } {
+    let trimmed = std.text.trim(text)
+    if trimmed.len() == 0 {
+        return .None
+    }
+    let last = std.text.byte(trimmed, trimmed.len() - 1)
+    if last == 'm' {
+        let n = std.num.parse_u64(trimmed[0..trimmed.len() - 1])?
+        if n == 0 {
+            return .None
+        }
+        return .Some(Schedule { kind: "every", minutes: n, hour: 0, minute: 0, weekday: 0, run_at: "" })
+    }
+    if last == 'h' {
+        let n = std.num.parse_u64(trimmed[0..trimmed.len() - 1])?
+        if n == 0 {
+            return .None
+        }
+        return .Some(Schedule { kind: "every", minutes: n * 60, hour: 0, minute: 0, weekday: 0, run_at: "" })
+    }
+    let n = std.num.parse_u64(trimmed)?
+    if n == 0 {
+        return .None
+    }
+    .Some(Schedule { kind: "every", minutes: n, hour: 0, minute: 0, weekday: 0, run_at: "" })
+}
+
+/// `07:00`.
+fn parse_daily(text: str) -> Option<Schedule> fails { std.NotFound, std.Overflow, std.Malformed } {
+    let trimmed = std.text.trim(text)
+    let colon = std.text.find(trimmed, ":")?
+    let hour = std.num.parse_u64(trimmed[0..colon])?
+    let minute = std.num.parse_u64(trimmed[colon + 1..trimmed.len()])?
+    if hour > 23 || minute > 59 {
+        return .None
+    }
+    .Some(Schedule { kind: "daily", minutes: 0, hour: hour, minute: minute, weekday: 0, run_at: "" })
+}
+
+/// `mon 09:30`.
+fn parse_weekly(text: str) -> Option<Schedule> fails { std.NotFound, std.Overflow, std.Malformed } {
+    let trimmed = std.text.trim(text)
+    let space = std.text.find(trimmed, " ")?
+    let day = trimmed[0..space]
+    let weekday = weekday_of(day)?
+    let rest = std.text.trim(trimmed[space + 1..trimmed.len()])
+    let colon = std.text.find(rest, ":")?
+    let hour = std.num.parse_u64(rest[0..colon])?
+    let minute = std.num.parse_u64(rest[colon + 1..rest.len()])?
+    if hour > 23 || minute > 59 {
+        return .None
+    }
+    .Some(Schedule { kind: "weekly", minutes: 0, hour: hour, minute: minute, weekday: weekday, run_at: "" })
+}
+
+/// The number of a weekday name.
+pub fn weekday_of(name: str) -> Option<u64> {
+    let lower = std.text.lower(name)
+    if lower == "sun" || lower == "sunday" { return .Some(0) }
+    if lower == "mon" || lower == "monday" { return .Some(1) }
+    if lower == "tue" || lower == "tuesday" { return .Some(2) }
+    if lower == "wed" || lower == "wednesday" { return .Some(3) }
+    if lower == "thu" || lower == "thursday" { return .Some(4) }
+    if lower == "fri" || lower == "friday" { return .Some(5) }
+    if lower == "sat" || lower == "saturday" { return .Some(6) }
+    .None
+}
+
+/// The name of a weekday number.
+pub fn weekday_name(day: u64) -> str {
+    if day == 0 { return "sun" }
+    if day == 1 { return "mon" }
+    if day == 2 { return "tue" }
+    if day == 3 { return "wed" }
+    if day == 4 { return "thu" }
+    if day == 5 { return "fri" }
+    if day == 6 { return "sat" }
+    "?"
+}
+
+/// When the job should next run, given the moment it last ran.
+///
+/// The answer is a wall-clock timestamp. A job that never ran is scheduled
+/// from now; a job that ran is scheduled from its last run, so a scheduler
+/// that was down for a while catches up instead of firing five times.
+pub fn next_run(s: Schedule, last_run_ns: i64, now_ns: i64) -> str needs { std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    if s.kind == "every" {
+        let step = s.minutes.to_i64() * 60_000_000_000
+        let base = if last_run_ns > 0 { last_run_ns } else { now_ns }
+        let next = base + step
+        return std.time.format_rfc3339(std.time.Timestamp { ns: next })
+    }
+    if s.kind == "once" {
+        if s.run_at.len() == 0 {
+            return ""
+        }
+        return s.run_at.clone()
+    }
+    // Daily and weekly are anchored to the wall clock, so they need the civil
+    // time of day.
+    let local = std.time.local(std.time.Timestamp { ns: now_ns })?
+    let today_text = std.time.format_civil(local, "%Y-%m-%d")
+    let today = std.time.parse_date(today_text.clone())?
+    let today_at = "${today_text} ${pad2(s.hour)}:${pad2(s.minute)}:00"
+    let today_ts = std.time.parse_rfc3339("${today_at}Z")?
+    if s.kind == "daily" {
+        if today_ts.ns > now_ns {
+            return std.time.format_rfc3339(today_ts)
+        }
+        let tomorrow = std.time.add_days(today, 1)
+        let tomorrow_text = std.time.format_date(tomorrow)
+        let tomorrow_at = "${tomorrow_text} ${pad2(s.hour)}:${pad2(s.minute)}:00"
+        return std.time.format_rfc3339(std.time.parse_rfc3339("${tomorrow_at}Z")?)
+    }
+    // Weekly: today, if it is the right day and the time is still ahead;
+    // otherwise the next week.
+    let today_number = weekday_number(std.time.weekday(today))
+    let days_ahead = if today_number == s.weekday {
+        if today_ts.ns > now_ns { 0 } else { 7 }
+    } else {
+        let d = s.weekday.to_i64() - today_number.to_i64()
+        if d <= 0 { d += 7 }
+        d
+    }
+    let target = std.time.add_days(today, days_ahead)
+    let target_text = std.time.format_date(target)
+    let at = "${target_text} ${pad2(s.hour)}:${pad2(s.minute)}:00"
+    std.time.format_rfc3339(std.time.parse_rfc3339("${at}Z")?)
+}
+
+/// The number of a weekday value.
+fn weekday_number(w: std.time.Weekday) -> u64 {
+    match w {
+        .Sun => 0,
+        .Mon => 1,
+        .Tue => 2,
+        .Wed => 3,
+        .Thu => 4,
+        .Fri => 5,
+        .Sat => 6,
+    }
+}
+
+/// Two digits, so a time reads the way a clock does.
+fn pad2(n: u64) -> str {
+    if n < 10 {
+        return "0${n}"
+    }
+    agent.config.num_str(n)
+}

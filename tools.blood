@@ -1,0 +1,100 @@
+namespace agent.tools
+
+/// A tool the agent can run.
+pub struct Tool {
+    pub name: str
+    pub description: str
+    /// The JSON schema of the tool's arguments.
+    pub spec: agent.model.ToolSpec
+}
+
+const PATH_PROP: str = "{\"type\":\"string\",\"description\":\"absolute path\"}"
+const CONTENT_PROP: str = "{\"type\":\"string\",\"description\":\"the text\"}"
+const COMMAND_PROP: str = "{\"type\":\"string\",\"description\":\"the command line to run\"}"
+const QUERY_PROP: str = "{\"type\":\"string\",\"description\":\"the words to search for\"}"
+const TEXT_PROP: str = "{\"type\":\"string\",\"description\":\"the fact to remember\"}"
+
+fn schema(properties: str, required: str) -> str {
+    "{\"type\":\"object\",\"properties\":${properties},\"required\":${required}}"
+}
+
+/// The tools this agent ships with.
+///
+/// The set is deliberately small and real: read a file, write a file, list a
+/// directory, run a shell command, remember a fact and recall one. A tool
+/// that cannot do its job on this machine is worse than no tool at all,
+/// because the model will call it anyway.
+pub fn catalogue() -> Vec<Tool> fails { std.json.Bad } {
+    let out: Vec<Tool> = Vec.new()
+
+    out.push(Tool {
+        name: "read_file",
+        description: "Read a UTF-8 text file from disk and return its contents.",
+        spec: agent.model.spec(
+            "read_file",
+            "Read a UTF-8 text file from disk and return its contents.",
+            schema("{\"path\":${PATH_PROP}}", "[\"path\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "write_file",
+        description: "Write UTF-8 text to a file, creating parent directories as needed.",
+        spec: agent.model.spec(
+            "write_file",
+            "Write UTF-8 text to a file, creating parent directories as needed.",
+            schema("{\"path\":${PATH_PROP},\"content\":${CONTENT_PROP}}", "[\"path\",\"content\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "list_dir",
+        description: "List the entries of a directory.",
+        spec: agent.model.spec(
+            "list_dir",
+            "List the entries of a directory.",
+            schema("{\"path\":${PATH_PROP}}", "[\"path\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "run_command",
+        description: "Run a shell command and return its stdout and stderr.",
+        spec: agent.model.spec(
+            "run_command",
+            "Run a shell command and return its stdout and stderr.",
+            schema("{\"command\":${COMMAND_PROP}}", "[\"command\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "remember",
+        description: "Store a fact in the agent's long-term memory so it survives this session.",
+        spec: agent.model.spec(
+            "remember",
+            "Store a fact in the agent's long-term memory so it survives this session.",
+            schema("{\"text\":${TEXT_PROP}}", "[\"text\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "recall",
+        description: "Search the agent's long-term memory for facts matching a query.",
+        spec: agent.model.spec(
+            "recall",
+            "Search the agent's long-term memory for facts matching a query.",
+            schema("{\"query\":${QUERY_PROP}}", "[\"query\"]"),
+        )?,
+    })
+
+    out
+}
+
+/// The tool specifications, in the shape the model expects.
+pub fn specs() -> Vec<agent.model.ToolSpec> fails { std.json.Bad } {
+    let out: Vec<agent.model.ToolSpec> = Vec.new()
+    for t in catalogue()? {
+        out.push(t.spec.clone())
+    }
+    out
+}

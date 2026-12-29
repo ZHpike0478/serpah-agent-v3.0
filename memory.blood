@@ -1,0 +1,128 @@
+namespace agent.memory
+
+/// One remembered fact.
+pub struct Fact {
+    pub id: u64
+    pub text: str
+    pub created_at: str
+}
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS facts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)"
+
+/// Create the memory table if it is not there yet.
+pub fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT COUNT(*) FROM facts")?
+    rows.len()
+}
+
+/// Store a fact. The same fact twice is stored twice: the agent decides what
+/// is worth keeping, and collapsing on text would silently drop a newer
+/// statement that supersedes an older one.
+pub fn remember(path: str, text: str, created_at: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let params = [bsqlite.OwnedVal.text(text), bsqlite.OwnedVal.text(created_at)]
+    db.exec_params("INSERT INTO facts (text, created_at) VALUES (?, ?)", params)?
+    db.last_insert_rowid().to_u64()
+}
+
+/// Every remembered fact, newest last.
+pub fn all(path: str) -> Vec<Fact> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT id, text, created_at FROM facts ORDER BY id")?
+    let out: Vec<Fact> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(Fact {
+            id: int_at(rows, r, 0),
+            text: text_at(rows, r, 1),
+            created_at: text_at(rows, r, 2),
+        })
+    }
+    out
+}
+
+/// The facts whose text contains every word of the query.
+///
+/// The search is a plain substring scan, not a ranking: the memory is small
+/// and the question is "does the agent know this", not "what is the agent
+/// most likely thinking about".
+pub fn search(path: str, query: str) -> Vec<Fact> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let facts = all(path)?
+    let words = query.split(" ").filter({ w => w.len() > 0 })
+    let out: Vec<Fact> = Vec.new()
+    for f in facts {
+        if matches_all(f.text, words) {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+fn matches_all(text: str, words: Vec<str>) -> bool {
+    for w in words {
+        if !text.contains(w) {
+            return false
+        }
+    }
+    true
+}
+
+/// Forget a fact by its id.
+pub fn forget(path: str, id: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let params = [bsqlite.OwnedVal.Int(id.to_i64())]
+    db.exec_params("DELETE FROM facts WHERE id = ?", params)?
+    db.total_changes().to_u64()
+}
+
+/// The memory as the agent reads it at the start of a turn.
+pub fn digest(path: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let facts = all(path)?
+    if facts.len() == 0 {
+        return ""
+    }
+    let out = std.text.Builder.new()
+    out.push_str("What I remember:\n")
+    for f in facts {
+        out.push_str("- ")
+        out.push_str(f.text)
+        out.push_str("\n")
+    }
+    out.to_str()
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}

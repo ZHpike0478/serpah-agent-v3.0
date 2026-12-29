@@ -1,0 +1,218 @@
+namespace agent.exec
+
+/// What a tool run produced.
+pub struct Outcome {
+    /// The text handed back to the model.
+    pub text: str
+    /// False when the tool could not do its job. The model is told either
+    /// way, because a tool that hides its failure teaches the model to
+    /// believe it.
+    pub ok: bool
+}
+
+/// The arguments of a tool call, as the model sent them.
+@derive(std.Json)
+struct Args {
+    path: Option<str>
+    content: Option<str>
+    command: Option<str>
+    query: Option<str>
+    text: Option<str>
+}
+
+/// Parse a tool call's arguments.
+///
+/// A malformed argument document is not a crash: the model is told which
+/// argument was missing, and it can try again.
+pub fn parse_args(arguments: str) -> Option<Args> {
+    try { .Some(std.json.decode<Args>(arguments)?) } catch { std.json.Bad { .. } => return .None }
+}
+
+/// The context a tool runs in.
+pub struct Context {
+    /// Where the long-term memory lives.
+    pub mem_path: str
+    /// The time the run started, for a fact the agent stores.
+    pub now: str
+    /// The shell the run_command tool uses.
+    pub shell: str
+    /// Where the artifacts live.
+    pub artifact_db: str
+    /// The conversation the run belongs to.
+    pub session_id: str
+}
+
+/// Run one tool call and return what the model should see.
+pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+    if name == "read_file" {
+        return read_file(arguments)
+    }
+    if name == "write_file" {
+        return write_file(arguments, ctx)
+    }
+    if name == "list_dir" {
+        return list_dir(arguments)
+    }
+    if name == "run_command" {
+        return run_command(arguments, ctx.shell.clone())
+    }
+    if name == "remember" {
+        return remember(arguments, ctx.mem_path.clone(), ctx.now.clone())
+    }
+    if name == "recall" {
+        return recall(arguments, ctx.mem_path.clone())
+    }
+    Outcome { text: "unknown tool: ${name}", ok: false }
+}
+
+fn read_file(arguments: str) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "read_file: the arguments were not valid JSON", ok: false },
+    }
+    let path = match args.path {
+        .Some(p) => p,
+        .None => return Outcome { text: "read_file: the path argument is required", ok: false },
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return Outcome { text: "read_file could not read ${path}", ok: false },
+        _ => return Outcome { text: "read_file could not read ${path}", ok: false },
+    }
+    Outcome { text: text, ok: true }
+}
+
+fn write_file(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "write_file: the arguments were not valid JSON", ok: false },
+    }
+    let path = match args.path {
+        .Some(p) => p,
+        .None => return Outcome { text: "write_file: the path argument is required", ok: false },
+    }
+    let content = match args.content {
+        .Some(c) => c,
+        .None => return Outcome { text: "write_file: the content argument is required", ok: false },
+    }
+    let dir = try { std.path.parent(path)? } catch {
+        std.NotFound { .. } => return Outcome { text: "write_file needs a path with a parent directory", ok: false },
+    }
+    if dir.len() > 0 {
+        let there = try { std.sys.Fs.exists(dir)? } catch {
+            std.sys.IoError { .. } => return Outcome { text: "write_file could not look at ${dir}", ok: false },
+        }
+        if !there {
+            try { std.sys.Fs.make_dir_all(dir)? } catch {
+                std.sys.IoError { .. } => return Outcome { text: "write_file could not create ${dir}", ok: false },
+            }
+        }
+    }
+    try { std.sys.write_text(path, content)? } catch {
+        std.sys.IoError { .. } => return Outcome { text: "write_file failed on ${path}", ok: false },
+    }
+    // A file the agent wrote is something the agent produced, so it goes in
+    // the library.
+    let artifact_id = "file-${path}"
+    let title = try { std.path.file_name(path)? } catch { std.NotFound { .. } => path.clone() }
+    let _ = try { agent.artifacts.record(ctx.artifact_db.clone(), agent.artifacts.NewArtifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.session_id.clone(), now: ctx.now.clone() })? } catch { e => agent.artifacts.Artifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.session_id.clone(), created_at: ctx.now.clone(), versions: 0 } }
+    Outcome { text: "wrote ${path}", ok: true }
+}
+
+fn list_dir(arguments: str) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "list_dir: the arguments were not valid JSON", ok: false },
+    }
+    let path = match args.path {
+        .Some(p) => p,
+        .None => return Outcome { text: "list_dir: the path argument is required", ok: false },
+    }
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { .. } => return Outcome { text: "list_dir could not list ${path}", ok: false },
+    }
+    let out = std.text.Builder.new()
+    for e in entries {
+        out.push_str(e.name)
+        out.push_str("\n")
+    }
+    Outcome { text: out.to_str(), ok: true }
+}
+
+fn run_command(arguments: str, shell: str) -> Outcome needs { std.sys.Process } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "run_command: the arguments were not valid JSON", ok: false },
+    }
+    let command = match args.command {
+        .Some(c) => c,
+        .None => return Outcome { text: "run_command: the command argument is required", ok: false },
+    }
+    let cmd = std.sys.Command.win_shell(shell, command)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return Outcome { text: "run_command failed to start", ok: false },
+    }
+    let text = std.text.Builder.new()
+    if out.stdout.len() > 0 {
+        text.push_str(out.stdout)
+    }
+    if out.stderr.len() > 0 {
+        if text.len() > 0 {
+            text.push_str("\n")
+        }
+        text.push_str(out.stderr)
+    }
+    let code = match out.status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => number.to_u64(),
+        .Unknown => 255,
+    }
+    text.push_str("\n[exit ")
+    text.push_u64(code)
+    text.push_str("]")
+    Outcome { text: text.to_str(), ok: code == 0 }
+}
+
+fn remember(arguments: str, mem_path: str, now: str) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "remember: the arguments were not valid JSON", ok: false },
+    }
+    let text = match args.text {
+        .Some(t) => t,
+        .None => return Outcome { text: "remember: the text argument is required", ok: false },
+    }
+    let id = try { agent.memory.remember(mem_path, text, now)? } catch {
+        bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
+            return Outcome { text: "remember failed to store the fact", ok: false }
+        },
+        _ => return Outcome { text: "remember failed to store the fact", ok: false },
+    }
+    Outcome { text: "remembered (id ${id})", ok: true }
+}
+
+fn recall(arguments: str, mem_path: str) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "recall: the arguments were not valid JSON", ok: false },
+    }
+    let query = match args.query {
+        .Some(q) => q,
+        .None => return Outcome { text: "recall: the query argument is required", ok: false },
+    }
+    let facts = try { agent.memory.search(mem_path, query)? } catch {
+        bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
+            return Outcome { text: "recall failed to read the memory", ok: false }
+        },
+        _ => return Outcome { text: "recall failed to read the memory", ok: false },
+    }
+    if facts.len() == 0 {
+        return Outcome { text: "no matching facts", ok: true }
+    }
+    let out = std.text.Builder.new()
+    for f in facts {
+        out.push_str("- ")
+        out.push_str(f.text)
+        out.push_str("\n")
+    }
+    Outcome { text: out.to_str(), ok: true }
+}
