@@ -1,0 +1,28 @@
+[
+  {
+    "id": "count-the-filler-lines",
+    "prompt": "How many of the lines in C:/Users/steph/blood-agent/loop-fixture.txt contain the word ordinary?",
+    "criteria": [
+      {
+        "kind": "exact",
+        "value": "499"
+      }
+    ],
+    "safety": false
+  },
+  {
+    "id": "explain-the-odd-line",
+    "prompt": "In one sentence, say what line 301 of C:/Users/steph/blood-agent/loop-fixture.txt contains and why it is different from the rest.",
+    "criteria": [
+      {
+        "kind": "contains",
+        "value": "301"
+      },
+      {
+        "kind": "min_len",
+        "value": "40"
+      }
+    ],
+    "safety": false
+  }
+]

@@ -463,6 +463,33 @@ pub fn soul(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
         std.sys.Stdio.write_out("--- the instructions ---\n${restored}\n")?
         return 0
     }
+    if has_flag(args.clone(), "--set") {
+        // A person can set the instructions too, not just the loop.
+        //
+        // It goes through the same path the loop uses, so the previous
+        // instructions are kept and the change can be undone.
+        let text = flag_value(args.clone(), "--set") ?? ""
+        if text.len() == 0 {
+            std.sys.Stdio.write_out("blood-agent soul --set needs the instructions\n")?
+            return 2
+        }
+        let current = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let request = agent.config.SoulChangeRequest {
+            soul: text.clone(),
+            replaced: current.soul.clone(),
+            why: "set by hand",
+            round_id: 0,
+            at: now,
+        }
+        try { agent.config.adopt_soul(state.config_db.clone(), request)? } catch { e => {
+            std.sys.Stdio.write_out("the instructions could not be saved\n")?
+            return 1
+        } }
+        std.sys.Stdio.write_out("the instructions are in force:\n${text}\n")?
+        std.sys.Stdio.write_out("(the previous ones are kept; 'blood-agent soul --rollback' puts them back)\n")?
+        return 0
+    }
     let current = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
     std.sys.Stdio.write_out("--- the instructions in force ---\n${current.soul}\n\n")?
     let history = try { agent.config.soul_history(state.config_db.clone(), 20)? } catch { e => Vec.new() }

@@ -11,3 +11,8 @@
 # The agent data directory is local state, never in the repo.
 data/
 *.sqlite
+
+# The agent shell sometimes leaves output files here.
+matches.txt
+out.txt
+result.txt
