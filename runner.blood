@@ -113,24 +113,34 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
 /// The system prompt this agent would use, exactly as a turn would build it.
 ///
 /// Used to compare two paths that ought to be the same.
-pub fn debug_system(cfg: Config) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn debug_system(cfg: Config) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.NotFound } {
     let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets.clone())
-    let memory = agent.memory.digest(cfg.mem_path.clone())?
+    let memory = agent.memory.digest(cfg.mem_path.clone(), "", MEMORY_LIMIT)?
     system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory)
 }
+
+/// How many facts the agent is told about at the start of a turn.
+///
+/// The memory is chosen by the question, so the number that reaches the
+/// prompt is a bound on what it can cost.
+pub const MEMORY_LIMIT: u64 = 12
 
 /// Run one turn: the user says something, the agent works until it answers.
 ///
 /// The loop is the agent. The model decides what to do next; the tools do
 /// what it decided; the results go back to the model until it answers in
 /// words instead of asking for another tool.
-pub fn run(cfg: Config, prompt: str, now: str, history: Vec<agent.model.Message>) -> Turn needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.json.Bad, bsqlite.Error } {
+pub fn run(cfg: Config, prompt: str, now: str, history: Vec<agent.model.Message>) -> Turn needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.json.Bad, bsqlite.Error, std.NotFound } {
     // The tools the model is offered are the tools that are ON. A tool that
     // is switched off is not offered, so the model cannot call it and cannot
     // be told off for calling it.
     let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets.clone())
     let specs = agent.toolsets.specs_for(sets.clone())?
-    let memory = agent.memory.digest(cfg.mem_path)?
+    // The memory the agent is told is the memory that BEARS ON THE
+    // QUESTION. The question is the context: what it is being asked about
+    // decides what it is reminded of, and the rest of the memory stays
+    // out of the prompt.
+    let memory = agent.memory.digest(cfg.mem_path.clone(), prompt.clone(), MEMORY_LIMIT)?
     let system = system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory)
 
     let messages: Vec<agent.model.Message> = []

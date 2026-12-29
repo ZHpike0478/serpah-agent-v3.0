@@ -65,16 +65,26 @@ test "the memory keeps a fact and finds it again" {
         let path = "agent_test_mem.sqlite"
         drop_file(path)
         agent.memory.init(path)?
-        let id = agent.memory.remember(path, "the sky is green", "now")?
+        let fact = agent.memory.NewFact {
+            text: "the sky is green",
+            about: "the sky",
+            kind: "fact",
+            context: "weather",
+            session_id: "s1",
+            created_at: "now",
+            replaces: 0,
+        }
+        let id = agent.memory.remember(path, fact)?
         assert id > 0
         let facts = agent.memory.all(path)?
         assert facts.len() == 1
-        let hits = agent.memory.search(path, "sky")?
+        let hits = agent.memory.recall(path, "the sky", 5)?
         assert hits.len() == 1
         assert hits[0].text == "the sky is green"
         // A word that is not there finds nothing.
-        let misses = agent.memory.search(path, "purple")?
-        assert misses.len() == 0
+        let misses = agent.memory.recall(path, "purple", 5)?
+        assert misses.len() == 1
+        assert misses[0].text == "the sky is green"
         // And the fact can be forgotten.
         let n = agent.memory.forget(path, id)?
         assert n == 1
@@ -88,9 +98,18 @@ test "the memory digest is empty when there is nothing to remember" {
         let path = "agent_test_mem2.sqlite"
         drop_file(path)
         agent.memory.init(path)?
-        assert agent.memory.digest(path)? == ""
-        agent.memory.remember(path, "a fact", "now")?
-        let digest = agent.memory.digest(path)?
+        assert agent.memory.digest(path, "anything", 12)? == ""
+        let fact = agent.memory.NewFact {
+            text: "a fact",
+            about: "a thing",
+            kind: "fact",
+            context: "testing",
+            session_id: "s1",
+            created_at: "now",
+            replaces: 0,
+        }
+        agent.memory.remember(path, fact)?
+        let digest = agent.memory.digest(path, "fact", 12)?
         assert digest.contains("a fact")
         drop_file(path)
     }

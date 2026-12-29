@@ -66,6 +66,12 @@ pub struct FactView {
     pub id: u64
     pub text: str
     pub created_at: str
+    /// The thing the fact is about.
+    pub about: str
+    /// The topic it belongs to.
+    pub context: str
+    /// What sort of thing it is.
+    pub kind: str
 }
 
 @derive(std.Json, Eq, Show)
@@ -115,6 +121,14 @@ pub struct ChatRequest {
 @derive(std.Json, Eq, Show)
 pub struct RememberRequest {
     pub text: str
+    /// The thing the fact is about.
+    pub about: str
+    /// The topic it belongs to.
+    pub context: str
+    /// What sort of thing it is.
+    pub kind: str
+    /// The id of the fact this one replaces.
+    pub replaces: u64
 }
 
 @derive(std.Json, Eq, Show)
@@ -542,7 +556,14 @@ priv fn fact_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<FactVie
     let s = snapshot(state)
     let list = try { agent.memory.all(s.mem_db)? } catch { e => return out }
     for f in list {
-        out.push(FactView { id: f.id, text: f.text.clone(), created_at: f.created_at.clone() })
+        out.push(FactView {
+            id: f.id,
+            text: f.text.clone(),
+            created_at: f.created_at.clone(),
+            about: f.about.clone(),
+            context: f.context.clone(),
+            kind: f.kind.clone(),
+        })
     }
     out
 }
@@ -793,13 +814,29 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
     fn remember(body: RememberRequest) -> FactView fails { AgentError } {
         let s = snapshot(state)
         let now = std.time.format_rfc3339(std.sys.Clock.wall())
-        let id = try { agent.memory.remember(s.mem_db, body.text.clone(), now.clone())? } catch {
+        let fact = agent.memory.NewFact {
+            text: body.text.clone(),
+            about: body.about.clone(),
+            kind: body.kind.clone(),
+            context: body.context.clone(),
+            session_id: "api",
+            created_at: now.clone(),
+            replaces: body.replaces,
+        }
+        let id = try { agent.memory.remember(s.mem_db.clone(), fact)? } catch {
             bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
                 fail AgentError { detail: "could not store the fact" }
             },
             _ => fail AgentError { detail: "could not store the fact" },
         }
-        FactView { id: id, text: body.text.clone(), created_at: now }
+        FactView {
+            id: id,
+            text: body.text.clone(),
+            created_at: now,
+            about: body.about.clone(),
+            context: body.context.clone(),
+            kind: body.kind.clone(),
+        }
     }
 
     fn forget(id: str) -> ResultView fails { AgentError } {

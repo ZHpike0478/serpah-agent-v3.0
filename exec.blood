@@ -18,6 +18,14 @@ struct Args {
     command: Option<str>
     query: Option<str>
     text: Option<str>
+    /// The thing a fact is ABOUT.
+    about: Option<str>
+    /// The topic a fact belongs to.
+    context: Option<str>
+    /// What sort of thing a fact is.
+    kind: Option<str>
+    /// The id of the fact this one replaces.
+    replaces: Option<u64>
 }
 
 /// Parse a tool call's arguments.
@@ -57,7 +65,7 @@ pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.F
         return run_command(arguments, ctx.shell.clone())
     }
     if name == "remember" {
-        return remember(arguments, ctx.mem_path.clone(), ctx.now.clone())
+        return remember(arguments, ctx.clone())
     }
     if name == "recall" {
         return recall(arguments, ctx.mem_path.clone())
@@ -172,7 +180,7 @@ fn run_command(arguments: str, shell: str) -> Outcome needs { std.sys.Process } 
     Outcome { text: text.to_str(), ok: code == 0 }
 }
 
-fn remember(arguments: str, mem_path: str, now: str) -> Outcome needs { std.sys.Fs } {
+fn remember(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
     let args = match parse_args(arguments) {
         .Some(a) => a,
         .None => return Outcome { text: "remember: the arguments were not valid JSON", ok: false },
@@ -181,7 +189,34 @@ fn remember(arguments: str, mem_path: str, now: str) -> Outcome needs { std.sys.
         .Some(t) => t,
         .None => return Outcome { text: "remember: the text argument is required", ok: false },
     }
-    let id = try { agent.memory.remember(mem_path, text, now)? } catch {
+    // The structure around the fact comes from the agent, which is the one
+    // that knows what it is remembering and why.
+    let about = match args.about {
+        .Some(a) => a,
+        .None => "",
+    }
+    let context = match args.context {
+        .Some(c) => c,
+        .None => "",
+    }
+    let kind = match args.kind {
+        .Some(k) => k,
+        .None => "fact",
+    }
+    let replaces = match args.replaces {
+        .Some(r) => r,
+        .None => 0,
+    }
+    let fact = agent.memory.NewFact {
+        text: text,
+        about: about,
+        kind: kind,
+        context: context,
+        session_id: ctx.session_id.clone(),
+        created_at: ctx.now.clone(),
+        replaces: replaces,
+    }
+    let id = try { agent.memory.remember(ctx.mem_path.clone(), fact)? } catch {
         bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
             return Outcome { text: "remember failed to store the fact", ok: false }
         },
@@ -199,7 +234,9 @@ fn recall(arguments: str, mem_path: str) -> Outcome needs { std.sys.Fs } {
         .Some(q) => q,
         .None => return Outcome { text: "recall: the query argument is required", ok: false },
     }
-    let facts = try { agent.memory.search(mem_path, query)? } catch {
+    // The recall is CONTEXT based: the query is the context, and the facts
+    // that bear on it come with the facts they are related to.
+    let facts = try { agent.memory.recall(mem_path, query, RECALL_LIMIT)? } catch {
         bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
             return Outcome { text: "recall failed to read the memory", ok: false }
         },
@@ -211,8 +248,17 @@ fn recall(arguments: str, mem_path: str) -> Outcome needs { std.sys.Fs } {
     let out = std.text.Builder.new()
     for f in facts {
         out.push_str("- ")
+        if f.context.len() > 0 {
+            out.push_str("[${f.context}] ")
+        }
         out.push_str(f.text)
+        if f.about.len() > 0 {
+            out.push_str(" (about ${f.about})")
+        }
         out.push_str("\n")
     }
     Outcome { text: out.to_str(), ok: true }
 }
+
+/// How many facts a recall brings back.
+pub const RECALL_LIMIT: u64 = 12

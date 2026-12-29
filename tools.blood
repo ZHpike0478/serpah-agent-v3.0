@@ -13,6 +13,10 @@ const CONTENT_PROP: str = "{\"type\":\"string\",\"description\":\"the text\"}"
 const COMMAND_PROP: str = "{\"type\":\"string\",\"description\":\"the command line to run\"}"
 const QUERY_PROP: str = "{\"type\":\"string\",\"description\":\"the words to search for\"}"
 const TEXT_PROP: str = "{\"type\":\"string\",\"description\":\"the fact to remember\"}"
+const ABOUT_PROP: str = "{\"type\":\"string\",\"description\":\"the thing the fact is about: a project, a person, a file, a concept. Facts about the same thing are related to each other, and a newer fact about the same thing can replace an older one.\"}"
+const CONTEXT_PROP: str = "{\"type\":\"string\",\"description\":\"the topic the fact belongs to: a project, a task, a place. This is what the agent is reminded about when the conversation is about that topic.\"}"
+const KIND_PROP: str = "{\"type\":\"string\",\"description\":\"what sort of thing it is: a fact, a preference, a rule, a person\"}"
+const REPLACES_PROP: str = "{\"type\":\"integer\",\"description\":\"the id of an older fact this one replaces, if it replaces one\"}"
 
 fn schema(properties: str, required: str) -> str {
     "{\"type\":\"object\",\"properties\":${properties},\"required\":${required}}"
@@ -69,20 +73,23 @@ pub fn catalogue() -> Vec<Tool> fails { std.json.Bad } {
 
     out.push(Tool {
         name: "remember",
-        description: "Store a fact in the agent's long-term memory so it survives this session.",
+        description: "Store something in the agent's long-term memory so it survives this session. Give it a subject and a topic as well as the fact, so that the memory can be found by what it is about later.",
         spec: agent.model.spec(
             "remember",
-            "Store a fact in the agent's long-term memory so it survives this session.",
-            schema("{\"text\":${TEXT_PROP}}", "[\"text\"]"),
+            "Store something in the agent's long-term memory so it survives this session. Give it a subject and a topic as well as the fact, so that the memory can be found by what it is about later.",
+            schema(
+                "{\"text\":${TEXT_PROP},\"about\":${ABOUT_PROP},\"context\":${CONTEXT_PROP},\"kind\":${KIND_PROP},\"replaces\":${REPLACES_PROP}}",
+                "[\"text\"]",
+            ),
         )?,
     })
 
     out.push(Tool {
         name: "recall",
-        description: "Search the agent's long-term memory for facts matching a query.",
+        description: "Recall what the agent knows about a subject. The query is a description of what you are trying to remember, in words: the facts that bear on it come back, together with the facts they are related to.",
         spec: agent.model.spec(
             "recall",
-            "Search the agent's long-term memory for facts matching a query.",
+            "Recall what the agent knows about a subject. The query is a description of what you are trying to remember, in words: the facts that bear on it come back, together with the facts they are related to.",
             schema("{\"query\":${QUERY_PROP}}", "[\"query\"]"),
         )?,
     })

@@ -188,7 +188,7 @@ fn scheduler_loop(state: agent.api.State) -> u64 needs { http.Client, std.sys.Fs
 }
 
 /// Ask the agent one question and print the answer.
-fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, http.Client } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader } {
+fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, http.Client } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader, std.NotFound } {
     // --quiet prints only the answer, with no step lines, so another
     // program can read it.
     let quiet = has_flag(args.clone(), "--quiet")
@@ -214,7 +214,7 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     // A way to see what the agent is actually being told, without having to
     // guess.
     if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SOUL") is .Some(_) {
-        let digest = try { agent.memory.digest(state.mem_db.clone())? } catch { e => "(could not read)" }
+        let digest = try { agent.memory.digest(state.mem_db.clone(), "", 12)? } catch { e => "(could not read)" }
         std.sys.Stdio.write_out("--- soul ---\n${state.soul}\n--- toolsets ---\n${state.toolsets}\n--- memory ---\n${digest}\n--- end ---\n")?
     }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
@@ -523,7 +523,7 @@ fn show_skills() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader } {
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader, std.NotFound } {
     let args = std.os.args()
     if args.len() == 0 {
         std.sys.Stdio.write_out(usage())?
