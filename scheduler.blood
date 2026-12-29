@@ -17,6 +17,10 @@ pub struct Paths {
     pub artifact_db: str
     /// Where the approvals waiting for a person live.
     pub approval_db: str
+    /// Where the agent's settings live.
+    pub config_db: str
+    /// Where the agent's skills live.
+    pub skills_dir: str
 }
 
 /// The jobs that are due, and when they are due.
@@ -111,8 +115,28 @@ pub fn run_one(paths: Paths, job: agent.cron.Job, now_text: str, runner: Runner)
     let made = try { agent.sessions.create(paths.session_db.clone(), agent.sessions.NewSession { id: session_id.clone(), title: job.name.clone(), now: started.clone() })? } catch { e => agent.sessions.Session { id: session_id.clone(), title: job.name.clone(), created_at: started.clone(), updated_at: started.clone() } }
     let _ = made
 
+    let cfg = agent.runner.Config {
+        base: runner.base.clone(),
+        key: runner.key.clone(),
+        model: runner.model.clone(),
+        mem_path: paths.mem_db.clone(),
+        name: "Blood",
+        shell: runner.shell.clone(),
+        soul: "",
+        skills: "",
+        toolsets: [],
+        artifact_db: paths.artifact_db.clone(),
+        session_id: session_id.clone(),
+        mem_source: "",
+        config_db: paths.config_db.clone(),
+        skills_dir: paths.skills_dir.clone(),
+        is_windows: false,
+        approvals_mode: agent.approvals.MODE_UNATTENDED,
+        approval_db: paths.approval_db.clone(),
+    }
+
     if job.script.len() > 0 {
-        let outcome = agent.exec.run("run_command", "{\"command\":${json_of(job.script.clone())}}", agent.exec.Context { mem_path: paths.mem_db.clone(), now: now_text.clone(), shell: runner.shell.clone(), artifact_db: paths.artifact_db.clone(), session_id: session_id.clone() })
+        let outcome = agent.exec.run("run_command", "{\"command\":${json_of(job.script.clone())}}", agent.exec.Context { cfg: cfg.clone(), now: now_text.clone() })
         let finished = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
         if outcome.ok {
             agent.cron.record_run(paths.cron_db.clone(), agent.cron.RunRecord { job_id: job.id.clone(), started_at: started.clone(), finished_at: finished.clone(), status: "ok", output: outcome.text.clone(), error: "" })?
@@ -136,6 +160,8 @@ pub fn run_one(paths: Paths, job: agent.cron.Job, now_text: str, runner: Runner)
         artifact_db: paths.artifact_db.clone(),
         session_id: session_id.clone(),
         mem_source: "",
+        config_db: paths.config_db.clone(),
+        skills_dir: paths.skills_dir.clone(),
         is_windows: false,
         approvals_mode: agent.approvals.MODE_UNATTENDED,
         approval_db: paths.approval_db.clone(),

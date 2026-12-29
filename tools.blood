@@ -17,6 +17,11 @@ const ABOUT_PROP: str = "{\"type\":\"string\",\"description\":\"the thing the fa
 const CONTEXT_PROP: str = "{\"type\":\"string\",\"description\":\"the topic the fact belongs to: a project, a task, a place. This is what the agent is reminded about when the conversation is about that topic.\"}"
 const KIND_PROP: str = "{\"type\":\"string\",\"description\":\"what sort of thing it is: a fact, a preference, a rule, a person\"}"
 const REPLACES_PROP: str = "{\"type\":\"integer\",\"description\":\"the id of an older fact this one replaces, if it replaces one\"}"
+const NAME_PROP: str = "{\"type\":\"string\",\"description\":\"the name, in lower case and words: how-to-deploy\"}"
+const SUMMARY_PROP: str = "{\"type\":\"string\",\"description\":\"one line: what this skill is for and when to use it\"}"
+const BODY_PROP: str = "{\"type\":\"string\",\"description\":\"the instructions themselves, in markdown\"}"
+const ROLE_PROP: str = "{\"type\":\"string\",\"description\":\"what the sub-agent is for: a reviewer, a tester, a translator\"}"
+const TASK_PROP: str = "{\"type\":\"string\",\"description\":\"the task the sub-agent is to do\"}"
 
 fn schema(properties: str, required: str) -> str {
     "{\"type\":\"object\",\"properties\":${properties},\"required\":${required}}"
@@ -80,6 +85,32 @@ pub fn catalogue() -> Vec<Tool> fails { std.json.Bad } {
             schema(
                 "{\"text\":${TEXT_PROP},\"about\":${ABOUT_PROP},\"context\":${CONTEXT_PROP},\"kind\":${KIND_PROP},\"replaces\":${REPLACES_PROP}}",
                 "[\"text\"]",
+            ),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "write_skill",
+        description: "Write a skill: a set of instructions you will be given from the next turn on. Use it when you find yourself doing the same thing over and over, or when there is a procedure worth keeping. The skill is switched on when it is written.",
+        spec: agent.model.spec(
+            "write_skill",
+            "Write a skill: a set of instructions you will be given from the next turn on. Use it when you find yourself doing the same thing over and over, or when there is a procedure worth keeping. The skill is switched on when it is written.",
+            schema(
+                "{\"name\":${NAME_PROP},\"description\":${SUMMARY_PROP},\"body\":${BODY_PROP}}",
+                "[\"name\",\"description\",\"body\"]",
+            ),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "spawn_agent",
+        description: "Give a task to a sub-agent and get its answer back. A sub-agent is you with its own instructions, its own name and fewer tools: it can read files and use the memory, but it cannot run commands and it cannot create further agents. Use it for a piece of work that wants its own point of view, or for a question you would rather not answer yourself.",
+        spec: agent.model.spec(
+            "spawn_agent",
+            "Give a task to a sub-agent and get its answer back. A sub-agent is you with its own instructions, its own name and fewer tools: it can read files and use the memory, but it cannot run commands and it cannot create further agents. Use it for a piece of work that wants its own point of view, or for a question you would rather not answer yourself.",
+            schema(
+                "{\"role\":${ROLE_PROP},\"task\":${TASK_PROP}}",
+                "[\"role\",\"task\"]",
             ),
         )?,
     })

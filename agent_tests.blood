@@ -47,13 +47,36 @@ test "a tool call's arguments are read" {
     }
 }
 
+/// A configuration for a test: everything points at a test file.
+priv fn test_config() -> agent.runner.Config {
+    agent.runner.Config {
+        base: "http://127.0.0.1:1/v1",
+        key: "",
+        model: "test-model",
+        mem_path: "agent_test_mem.sqlite",
+        name: "Tester",
+        shell: "cmd.exe",
+        soul: "",
+        skills: "",
+        toolsets: ["files", "memory"],
+        artifact_db: "agent_test_art3.sqlite",
+        session_id: "s1",
+        approvals_mode: "off",
+        approval_db: "agent_test_appr.sqlite",
+        is_windows: false,
+        config_db: "agent_test_config.sqlite",
+        skills_dir: "agent_test_skills",
+        mem_source: "",
+    }
+}
+
 test "malformed arguments are refused, not fatal" {
     assert agent.exec.parse_args("{not json") is .None
 }
 
 test "an unknown tool says so" {
-    provide { std.sys.Host } {
-        let ctx = agent.exec.Context { mem_path: "agent_test_mem.sqlite", now: "now", shell: "cmd.exe", artifact_db: "agent_test_art3.sqlite", session_id: "s1" }
+    provide { http.Client.Host } {
+        let ctx = agent.exec.Context { cfg: test_config(), now: "now" }
         let outcome = agent.exec.run("no_such_tool", "{}", ctx)
         assert !outcome.ok
         assert outcome.text.contains("unknown tool")
@@ -191,6 +214,8 @@ test "the system prompt names the agent and its tools" {
             artifact_db: "agent_test_art.sqlite",
             session_id: "s1",
             mem_source: "",
+            config_db: "agent_test_config.sqlite",
+            skills_dir: "agent_test_skills",
             is_windows: false,
             approvals_mode: "off",
             approval_db: "agent_test_appr.sqlite",
@@ -219,6 +244,8 @@ test "the system prompt carries what the agent remembers" {
             artifact_db: "agent_test_art.sqlite",
             session_id: "s1",
             mem_source: "",
+            config_db: "agent_test_config.sqlite",
+            skills_dir: "agent_test_skills",
             is_windows: false,
             approvals_mode: "off",
             approval_db: "agent_test_appr.sqlite",
@@ -270,7 +297,7 @@ test "the API answers a status request" {
         let api = agent.api.Agent.Client { base: "http://local" }
         let status = api.status()?
         assert status.agent == "Blood"
-        assert status.tools.len() == 6
+        assert status.tools.len() == 8
     }
 }
 
@@ -278,7 +305,7 @@ test "the API lists the agent's tools" {
     provide { http.Client.Host, agent.api.AgentLayer(agent.api.shared_state(agent.api.default_state())), agent.api.Agent.App, http.Call.Loopback } {
         let api = agent.api.Agent.Client { base: "http://local" }
         let tools = api.tools()?
-        assert tools.len() == 6
+        assert tools.len() == 8
         assert tools[0].name == "read_file"
     }
 }

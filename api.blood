@@ -460,7 +460,7 @@ pub fn default_state() -> State {
         artifact_db: "data/artifacts.sqlite",
         config_db: "data/config.sqlite",
         skills_dir: "",
-        toolsets: ["files", "shell", "memory"],
+        toolsets: ["files", "shell", "memory", "extend"],
         skills: [],
         soul: "",
         approvals_mode: "manual",
@@ -658,14 +658,16 @@ priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillV
     out
 }
 
-/// The instructions the enabled skills give the agent.
-pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str needs { std.sys.Fs } {
-    let s = snapshot(state)
-    if s.skills_dir.len() == 0 {
-        return ""
-    }
+/// The enabled skills, read from a directory.
+///
+/// A skill is on when its name is in the list, so the list is what the
+/// agent has been told it may use.
+pub fn skill_list(dir: str, names: Vec<str>) -> Vec<agent.skills.Skill> needs { std.sys.Fs } {
     let skills: Vec<agent.skills.Skill> = Vec.new()
-    for path in agent.skills.paths(s.skills_dir.clone()) {
+    if dir.len() == 0 {
+        return skills
+    }
+    for path in agent.skills.paths(dir.clone()) {
         let skill = match try { agent.skills.read(path.clone())? } catch { e => continue } {
             .Some(sk) => sk,
             .None => continue,
@@ -673,7 +675,7 @@ pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str 
         if skill.name.len() == 0 {
             continue
         }
-        if s.skills.contains(skill.name.clone()) {
+        if names.contains(skill.name.clone()) {
             // The skill is on, so it is marked on before its instructions are
             // collected: `instructions` keeps only the enabled ones.
             let on = skill
@@ -681,7 +683,13 @@ pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str 
             skills.push(on)
         }
     }
-    agent.skills.instructions(skills)
+    skills
+}
+
+/// The instructions the enabled skills give the agent.
+pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str needs { std.sys.Fs } {
+    let s = snapshot(state)
+    agent.skills.instructions(skill_list(s.skills_dir.clone(), s.skills.clone()))
 }
 
 /// The layer that answers the API.
@@ -787,6 +795,8 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             artifact_db: s.artifact_db.clone(),
             session_id: id.clone(),
             mem_source: "",
+            config_db: s.config_db.clone(),
+            skills_dir: s.skills_dir.clone(),
             is_windows: s.is_windows.clone(),
             approvals_mode: s.approvals_mode.clone(),
             approval_db: s.approval_db.clone(),
@@ -1258,6 +1268,8 @@ priv fn decide_approval(state: std.sync.Shared<std.sync.Mutex<State>>, id: str, 
         approvals_mode: s.approvals_mode.clone(),
         approval_db: s.approval_db.clone(),
         mem_source: "",
+        config_db: s.config_db.clone(),
+        skills_dir: s.skills_dir.clone(),
         is_windows: false,
     }
     let turn = try { agent.runner.resume(cfg, parsed, approved, now)? } catch {

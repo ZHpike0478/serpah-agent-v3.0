@@ -26,6 +26,16 @@ struct Args {
     kind: Option<str>
     /// The id of the fact this one replaces.
     replaces: Option<u64>
+    /// The name of a skill.
+    name: Option<str>
+    /// What a skill is for.
+    description: Option<str>
+    /// The instructions of a skill.
+    body: Option<str>
+    /// The role a sub-agent is given.
+    role: Option<str>
+    /// The task a sub-agent is given.
+    task: Option<str>
 }
 
 /// Parse a tool call's arguments.
@@ -38,20 +48,18 @@ pub fn parse_args(arguments: str) -> Option<Args> {
 
 /// The context a tool runs in.
 pub struct Context {
-    /// Where the long-term memory lives.
-    pub mem_path: str
+    /// The agent that is running.
+    ///
+    /// A tool acts on the agent's behalf, so a tool that needs to know how
+    /// the agent is set up - to run a sub-agent on its model, or to write a
+    /// skill into its skills directory - has the whole configuration here.
+    pub cfg: agent.runner.Config
     /// The time the run started, for a fact the agent stores.
     pub now: str
-    /// The shell the run_command tool uses.
-    pub shell: str
-    /// Where the artifacts live.
-    pub artifact_db: str
-    /// The conversation the run belongs to.
-    pub session_id: str
 }
 
 /// Run one tool call and return what the model should see.
-pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
     if name == "read_file" {
         return read_file(arguments)
     }
@@ -62,13 +70,19 @@ pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.F
         return list_dir(arguments)
     }
     if name == "run_command" {
-        return run_command(arguments, ctx.shell.clone())
+        return run_command(arguments, ctx.cfg.shell.clone())
     }
     if name == "remember" {
         return remember(arguments, ctx.clone())
     }
     if name == "recall" {
-        return recall(arguments, ctx.mem_path.clone())
+        return recall(arguments, ctx.cfg.mem_path.clone())
+    }
+    if name == "write_skill" {
+        return write_skill(arguments, ctx.clone())
+    }
+    if name == "spawn_agent" {
+        return spawn_agent(arguments, ctx.clone())
     }
     Outcome { text: "unknown tool: ${name}", ok: false }
 }
@@ -87,6 +101,82 @@ fn read_file(arguments: str) -> Outcome needs { std.sys.Fs } {
         _ => return Outcome { text: "read_file could not read ${path}", ok: false },
     }
     Outcome { text: text, ok: true }
+}
+
+/// Write a skill and switch it on.
+///
+/// A skill is instructions. The agent writes one when it finds itself
+/// doing the same thing over and over, and the skill is in force from the
+/// next turn - so the instructions it just wrote are the instructions it
+/// gets.
+fn write_skill(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "write_skill: the arguments were not valid JSON", ok: false },
+    }
+    let name = match args.name {
+        .Some(n) => n,
+        .None => return Outcome { text: "write_skill: the name argument is required", ok: false },
+    }
+    let description = match args.description {
+        .Some(d) => d,
+        .None => return Outcome { text: "write_skill: the description argument is required", ok: false },
+    }
+    let body = match args.body {
+        .Some(b) => b,
+        .None => return Outcome { text: "write_skill: the body argument is required", ok: false },
+    }
+    if ctx.cfg.skills_dir.len() == 0 {
+        return Outcome { text: "write_skill: this agent has no skills directory, so there is nowhere to put a skill", ok: false }
+    }
+    if agent.skills.safe_name(name.clone()).len() == 0 {
+        return Outcome { text: "write_skill: the name ${name} is not usable as a skill name", ok: false }
+    }
+    let skill = agent.skills.NewSkill {
+        name: name.clone(),
+        description: description.clone(),
+        body: body.clone(),
+    }
+    let path = match agent.skills.write(ctx.cfg.skills_dir.clone(), skill) {
+        .Some(p) => p,
+        .None => return Outcome { text: "write_skill could not write the skill ${name}", ok: false },
+    }
+    // Switch it on, so it is in force from the next turn. A skill that
+    // nobody turns on is a note in a file.
+    let _ = try { agent.config.enable_skill(ctx.cfg.config_db.clone(), name.clone())? } catch { e => 0u64 }
+    Outcome {
+        text: "wrote the skill ${name} to ${path}. It is in force from the next turn.",
+        ok: true,
+    }
+}
+
+/// Run a task on a sub-agent and bring back its answer.
+///
+/// The sub-agent is the same agent with its own instructions, its own name
+/// and fewer tools. It cannot run commands and it cannot create further
+/// agents, so delegating a task cannot be a way around the approvals gate.
+fn spawn_agent(arguments: str, ctx: Context) -> Outcome needs { http.Client, std.sys.Fs, std.sys.Process } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "spawn_agent: the arguments were not valid JSON", ok: false },
+    }
+    let role = match args.role {
+        .Some(r) => r,
+        .None => return Outcome { text: "spawn_agent: the role argument is required", ok: false },
+    }
+    let task = match args.task {
+        .Some(t) => t,
+        .None => return Outcome { text: "spawn_agent: the task argument is required", ok: false },
+    }
+    if std.text.trim(task.clone()).len() == 0 {
+        return Outcome { text: "spawn_agent: the task argument is empty", ok: false }
+    }
+    let cfg = agent.agents.sub_agent_config(ctx.cfg.clone(), role.clone(), task.clone())
+    let turn = try { agent.runner.run(cfg, task, ctx.now.clone(), Vec.new())? } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => return Outcome { text: "spawn_agent could not reach the model", ok: false },
+        e => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
+    }
+    Outcome { text: turn.text, ok: true }
 }
 
 fn write_file(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
@@ -122,7 +212,7 @@ fn write_file(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
     // the library.
     let artifact_id = "file-${path}"
     let title = try { std.path.file_name(path)? } catch { std.NotFound { .. } => path.clone() }
-    let _ = try { agent.artifacts.record(ctx.artifact_db.clone(), agent.artifacts.NewArtifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.session_id.clone(), now: ctx.now.clone() })? } catch { e => agent.artifacts.Artifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.session_id.clone(), created_at: ctx.now.clone(), versions: 0 } }
+    let _ = try { agent.artifacts.record(ctx.cfg.artifact_db.clone(), agent.artifacts.NewArtifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), now: ctx.now.clone() })? } catch { e => agent.artifacts.Artifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), created_at: ctx.now.clone(), versions: 0 } }
     Outcome { text: "wrote ${path}", ok: true }
 }
 
@@ -212,11 +302,11 @@ fn remember(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
         about: about,
         kind: kind,
         context: context,
-        session_id: ctx.session_id.clone(),
+        session_id: ctx.cfg.session_id.clone(),
         created_at: ctx.now.clone(),
         replaces: replaces,
     }
-    let id = try { agent.memory.remember(ctx.mem_path.clone(), fact)? } catch {
+    let id = try { agent.memory.remember(ctx.cfg.mem_path.clone(), fact)? } catch {
         bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
             return Outcome { text: "remember failed to store the fact", ok: false }
         },

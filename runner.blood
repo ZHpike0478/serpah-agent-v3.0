@@ -50,6 +50,16 @@ pub struct Config {
     /// Unix commands on a Windows machine, failing, and then reading whole
     /// files into its context to work the answer out by hand.
     pub is_windows: bool
+    /// Where the agent's settings live.
+    ///
+    /// A skill the agent writes has to be switched on, and the settings
+    /// are where a skill is on or off.
+    pub config_db: str
+    /// Where the agent's skills live.
+    ///
+    /// This is where a skill the agent writes itself goes, in the Hermes
+    /// shape, so that the Hermes agent can read it too.
+    pub skills_dir: str
     /// The memory the agent REALLY has.
     ///
     /// The benchmark measures each case against this, not against whatever
@@ -215,7 +225,7 @@ pub fn drive(
         }
         mut_messages.push(agent.model.assistant_tool_message(calls.clone()))
         for call in calls {
-            let ctx = agent.exec.Context { mem_path: cfg.mem_path.clone(), now: now.clone(), shell: cfg.shell.clone(), artifact_db: cfg.artifact_db.clone(), session_id: cfg.session_id.clone() }
+            let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
             let decision = agent.approvals.decide(cfg.approvals_mode.clone(), call.function.name.clone(), call.function.arguments.clone())
             if decision.action == "deny" {
                 // A hardline is not a question. The model is told plainly, so
@@ -285,7 +295,7 @@ pub fn resume(cfg: Config, pending_id: u64, approved: bool, now: str) -> Turn ne
     let specs = agent.toolsets.specs_for(sets)?
 
     let result = if approved {
-        let ctx = agent.exec.Context { mem_path: cfg.mem_path.clone(), now: now.clone(), shell: cfg.shell.clone(), artifact_db: cfg.artifact_db.clone(), session_id: cfg.session_id.clone() }
+        let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
         let outcome = agent.exec.run(pending.tool.clone(), pending.arguments.clone(), ctx)
         outcome.text
     } else {

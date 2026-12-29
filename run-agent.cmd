@@ -34,6 +34,14 @@ if exist "%ENV_FILE%" (
 
 if "%BLOOD_AGENT_DB%"=="" set "BLOOD_AGENT_DB=%AGENT_DIR%\data"
 
+rem Where the agent's skills live.
+rem
+rem The shared library, so the agent can read the skills every other agent
+rem on this machine reads - and write its own there, where a person can
+rem see what it wrote and delete it. A skill is a markdown file; the
+riskiest thing an agent can write is one other agents will pick up.
+if "%BLOOD_AGENT_SKILLS%"=="" set "BLOOD_AGENT_SKILLS=C:\Users\steph\AppData\Local\hermes\skills"
+
 rem The front, if it is built.
 set "FRONT=%FRONT_DIR%\target\release\blood-tls-front.exe"
 set "BASE="

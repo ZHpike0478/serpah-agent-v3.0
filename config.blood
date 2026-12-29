@@ -87,7 +87,7 @@ pub fn defaults() -> Settings {
         base: "https://ollama.com/v1",
         name: "Blood",
         soul: "",
-        toolsets: ["files", "shell", "memory"],
+        toolsets: ["files", "shell", "memory", "extend"],
         skills: [],
         memory_enabled: true,
         memory_char_limit: 40_000,
@@ -185,6 +185,23 @@ pub fn save(path: str, s: Settings) -> u64 needs { std.sys.Fs } fails { bsqlite.
     put(path, "max_turns", num_str(s.max_turns))?
     put(path, "approvals_mode", s.approvals_mode.clone())?
     n
+}
+
+/// Switch a skill on.
+///
+/// Only the skills key is written. Saving the whole settings would write
+/// the defaults for every other key as well, and a base that was never
+/// saved would then look saved - and a saved base beats the environment,
+/// so writing the defaults would quietly change where the agent talks to.
+pub fn enable_skill(path: str, name: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let s = try { load(path.clone())? } catch { e => defaults() }
+    let names = s.skills.clone()
+    if names.contains(name.clone()) {
+        return 0
+    }
+    let out = names.clone()
+    out.push(name.clone())
+    put(path, "skills", join_list(out))?
 }
 
 /// Put new instructions in force, and keep the old ones.

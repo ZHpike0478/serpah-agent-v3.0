@@ -44,6 +44,14 @@ pub fn catalogue() -> Vec<Toolset> {
         enabled: true,
     })
 
+    out.push(Toolset {
+        name: "extend",
+        label: "Extend",
+        description: "Write skills for itself, and run tasks on sub-agents.",
+        tools: ["write_skill", "spawn_agent"],
+        enabled: true,
+    })
+
     out
 }
 

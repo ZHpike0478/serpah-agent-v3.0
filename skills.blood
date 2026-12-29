@@ -13,6 +13,66 @@ pub struct Skill {
     pub provenance: str
 }
 
+/// Write a skill: a name, a description and a body.
+///
+/// The file is the Hermes shape - markdown with a YAML front matter block -
+/// so a skill written here is a skill the Hermes agent can read too, and a
+/// skill written for Hermes works here.
+///
+/// The name becomes a directory name, so a name that could reach outside
+/// the skills directory is refused rather than cleaned up. A skill that
+/// lands somewhere unexpected is worse than no skill.
+pub fn write(dir: str, skill: NewSkill) -> Option<str> needs { std.sys.Fs } {
+    let name = skill.name
+    let description = skill.description
+    let body = skill.body
+    let safe = safe_name(name)
+    if safe.len() == 0 {
+        return .None
+    }
+    let dir_path = "${dir}/${safe}"
+    let made = try { std.sys.Fs.make_dir_all(dir_path.clone())? } catch { e => return .None }
+    let path = "${dir_path}/SKILL.md"
+    // The description goes on one line: a newline in it would end the
+    // front matter early and the skill would be read as a different one.
+    let one_line = std.text.join(std.text.split(description, "\n"), " ")
+    let text = "---\nname: ${safe}\ndescription: ${one_line}\n---\n\n${body}"
+    let wrote = try { std.sys.write_text(path.clone(), text)? } catch { e => return .None }
+    .Some(path)
+}
+
+/// A skill to write.
+///
+/// The parts are grouped rather than passed as separate strings: three
+/// adjacent strings are easy to transpose at a call site, and a skill with
+/// its description in its body is a skill nobody can read.
+pub struct NewSkill {
+    /// The name, which becomes a directory name.
+    pub name: str
+    /// One line: what the skill is for and when to use it.
+    pub description: str
+    /// The instructions themselves.
+    pub body: str
+}
+
+/// A name that is safe to use as a directory name, or empty if it is not.
+pub fn safe_name(name: str) -> str {
+    let trimmed = std.text.trim(name)
+    if trimmed.len() == 0 {
+        return ""
+    }
+    if std.text.contains(trimmed, "/") {
+        return ""
+    }
+    if std.text.contains(trimmed, "\\") {
+        return ""
+    }
+    if std.text.contains(trimmed, "..") {
+        return ""
+    }
+    trimmed
+}
+
 /// The front matter of a skill file, in the shape Hermes writes it.
 ///
 /// Hermes skills are markdown with a YAML front matter block. The agent

@@ -205,6 +205,52 @@ so a rollback can be undone too.
 `GET /api/soul` shows the history; `POST /api/soul/rollback` undoes the
 last change.
 
+## Growing: skills and sub-agents
+
+The agent can write a skill for itself, and it can give a task to a
+sub-agent. Both are tools in the **extend** toolset, which is on by
+default and can be switched off like any other.
+
+### `write_skill`
+
+A skill is a set of instructions. The agent writes one when it finds
+itself doing the same thing over and over, or when there is a procedure
+worth keeping — and the skill is **in force from the next turn**, so the
+instructions it just wrote are the instructions it gets.
+
+The file is the Hermes shape (markdown with a YAML front matter block), so
+a skill written here is a skill the Hermes agent can read too, and a
+skill written for Hermes works here. The name becomes a directory name, so
+a name that could reach outside the skills directory is refused rather
+than cleaned up.
+
+The skills directory is the shared library
+(`%LOCALAPPDATA%\hermes\skills`) — so the agent reads the same 183 skills
+every other agent on this machine reads, and writes its own where a
+person can see what it wrote and delete it.
+
+### `spawn_agent`
+
+A sub-agent is the agent with its own instructions, its own name and fewer
+tools. It is for a piece of work that wants its own point of view, or for
+a question you would rather not answer yourself.
+
+**A sub-agent cannot run commands, and it cannot create further
+agents.** That is deliberate. The approvals gate stops the turn it is
+in — and the turn it is in is the parent's — so a sub-agent that could
+run commands would be a way around the gate. The one thing the gate
+exists for is not to be a way around.
+
+```
+$ blood-agent ask "Spawn a sub-agent with the role 'a word counter' and the
+  task 'Count the words in this sentence and give only the number: the quick
+  brown fox jumps over the lazy dog'. Then tell me exactly what the
+  sub-agent answered."
+> spawn_agent: 9
+
+The sub-agent answered: 9
+```
+
 ## The TLS front
 
 The agent talks to the model through a small Rust program, the
