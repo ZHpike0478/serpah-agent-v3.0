@@ -230,6 +230,31 @@ The front's own log is at `data\tls-front.log`, one line per request.
 To talk to the model directly instead — on a machine you trust — leave
 `BLOOD_AGENT_BASE` alone. It defaults to `https://ollama.com/v1`.
 
+### Where the base comes from
+
+The base is a **saved setting**, and the saved settings win over the
+environment: a change made through the API has to survive a restart. So
+`BLOOD_AGENT_BASE` only applies until a base has been saved. To point the
+agent somewhere for one run, use the flag:
+
+```sh
+blood-agent serve --port 8790 --base http://127.0.0.1:8799/v1
+```
+
+The agent prints where it is actually talking to when it starts:
+
+```
+blood-agent: the model is at http://127.0.0.1:8799/v1
+```
+
+### Cleartext, and only to this machine
+
+Blood's HTTP client refuses cleartext and refuses private addresses
+unless it is told otherwise, and both refusals are the right default.
+The agent lifts them **only** when the endpoint is on this machine, so
+it can reach the front over loopback and will never send a token over
+cleartext to anything else.
+
 ## The page
 
 The agent has a page. Start the server and open it:

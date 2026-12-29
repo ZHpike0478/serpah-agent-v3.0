@@ -117,8 +117,42 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
     state.toolsets = saved.toolsets.clone()
     state.skills = saved.skills.clone()
     state.approvals_mode = saved.approvals_mode.clone()
+    // A base given on the command line wins for this run only. It is not
+    // saved: it says where the model is today, not what the agent has been
+    // told to do. Without it the saved base stands, and without a saved one
+    // the environment's BLOOD_AGENT_BASE does.
+    match flag_value(args, "--base") {
+        .Some(b) => state.base = b,
+        .None => (),
+    }
     state.is_windows = std.sys.host_is_windows()
     state
+}
+
+/// Whether a model endpoint is on this machine.
+///
+/// The agent may talk to a loopback endpoint in cleartext - that is how it
+/// reaches the TLS front, which does the TLS itself - but it will not send
+/// a token over cleartext to anywhere else. So the client is only allowed
+/// to do it when the endpoint is right here.
+fn is_loopback_base(base: str) -> bool {
+    let b = std.text.lower(base)
+    std.text.starts_with(b, "http://127.0.0.1")
+        || std.text.starts_with(b, "http://localhost")
+        || std.text.starts_with(b, "http://[::1]")
+}
+
+/// The client's transport policy for a given endpoint.
+///
+/// Blood's client refuses cleartext and refuses private addresses unless
+/// it is told otherwise, and both refusals are the right default. They are
+/// lifted for a loopback endpoint and nowhere else.
+fn client_fetch(base: str) -> http.ClientFetchConfig {
+    let local = is_loopback_base(base)
+    http.ClientFetchConfig {
+        allow_http: local,
+        allow_private_ips: local,
+    }
 }
 
 /// The directory part of a path.
@@ -549,7 +583,9 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad
         return soul(rest)?
     }
     if verb == "improve" {
-        provide { http.Client.Host } {
+        let state = config(rest.clone())
+        let fetch = client_fetch(state.base.clone())
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch) } {
             return improve(rest)?
         }
     }
@@ -557,15 +593,21 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad
         return cron(rest)?
     }
     if verb == "ask" {
-        provide { http.Client.Host } {
+        let state = config(rest.clone())
+        let fetch = client_fetch(state.base.clone())
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch) } {
             return ask(rest)?
         }
     }
     if verb == "serve" {
         let state = config(rest.clone())
+        // Where it is actually talking to. The saved settings can point
+        // it somewhere else, so this is worth saying out loud.
+        std.sys.Stdio.write_out("blood-agent: the model is at ${state.base}\n")?
         prepare(state.clone())?
         let shared = agent.api.shared_state(state.clone())
-        provide { http.Client.Host, agent.api.AgentLayer(shared), agent.api.Agent.App } {
+        let fetch = client_fetch(state.base.clone())
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), agent.api.AgentLayer(shared), agent.api.Agent.App } {
             // The scheduler runs in a forked task so a job that takes
             // minutes does not stop the API answering. The scope joins on
             // exit, and the server never exits on its own.
