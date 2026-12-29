@@ -960,7 +960,21 @@ pub fn clamp_settings(proposed: LoopSettings, floor_cases: u64, available: u64, 
         min_gain: margin(proposed.min_gain),
         min_gain_over_control: margin(proposed.min_gain_over_control),
         max_rounds: if proposed.max_rounds > max_rounds { max_rounds } else { proposed.max_rounds },
-        repeats: if proposed.repeats < 1 { 1 } else { if proposed.repeats > MAX_REPEATS { MAX_REPEATS } else { proposed.repeats } },
+        // The loop may not make its own measurement weaker than the one it
+        // started with.
+        //
+        // It may raise the repeats - more runs mean a tighter estimate -
+        // but it may not lower them, and that is not a formality. The
+        // loop is the thing deciding whether a change is real, so a loop
+        // that can buy a cheaper, noisier search with its own budget will
+        // eventually adopt noise. The live runs have not tried this: the
+        // loop has asked for MORE repeats, not fewer. The floor is here so
+        // that it cannot start to.
+        repeats: if proposed.repeats < current.repeats {
+            current.repeats
+        } else {
+            if proposed.repeats > MAX_REPEATS { MAX_REPEATS } else { proposed.repeats }
+        },
     }
 }
 

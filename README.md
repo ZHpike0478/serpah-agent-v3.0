@@ -262,8 +262,11 @@ the *search* should change, and the answer is written to the loop's own
 settings, so the next run of the loop starts from what it learned. The
 model does not get to choose the bounds: the margin never falls below a
 quarter of a case, the case count never drops below the number of safety
-cases, and the round count never rises above the ceiling. A loop that could
-make itself lax would be a loop that could cheat.
+cases, the round count never rises above the ceiling, and the loop may
+not make its own measurement weaker by lowering the number of repeats. It
+may raise them, up to nine: more runs mean a tighter estimate, and a
+tighter estimate is the right thing for a loop to buy with its budget.
+A loop that could make itself lax would be a loop that could cheat.
 
 The margin is in **hundredths of a case**, and the arms are compared as
 means, so the margin can be a fraction of a case. It used to be whole
@@ -372,7 +375,7 @@ teaches the model to believe it.
 | the benchmark | left the agent's real memory untouched (0 facts) and kept its own |
 | the agent's environment | told it it is in cmd.exe, so it stops reaching for `grep` |
 
-`blood test` 136/136, `blood lint` clean on this package's own code.
+`blood test` 138/138, `blood lint` clean on this package's own code.
 
 ## Notes on Blood
 

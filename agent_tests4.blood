@@ -414,6 +414,23 @@ test "the loop cannot ask for more rounds than the ceiling" {
     assert clamped.max_rounds == 6
 }
 
+test "the loop may not make its own measurement weaker" {
+    // It may raise the repeats, but it may not lower them: a cheaper
+    // search is a noisier search, and a loop that can buy noise with its
+    // own budget will eventually adopt it.
+    let current = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 5 }
+    let proposed = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
+    assert clamped.repeats == 5
+}
+
+test "the loop may make its own measurement stronger" {
+    let current = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 5 }
+    let proposed = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 8 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
+    assert clamped.repeats == 8
+}
+
 test "the loop may not shrink its own benchmark" {
     // A search that quietly tests fewer cases can make itself easier to
     // beat. The current budget is 0, which means "all of them".
