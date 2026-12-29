@@ -675,6 +675,15 @@ priv fn cron_view(j: agent.cron.Job) -> CronJobView {
 /// is on is marked on; one that is off is still listed, because a person
 /// needs to see what they could turn on.
 /// The other places the agent can find memories.
+/// The orb, as a data URI, so the page needs no second request.
+///
+/// If the file is not there the page still works; it just has no orb.
+fn orb() -> str needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded("assets/orb.webp", 4194304)? } catch { std.sys.IoError { .. } => return "" }
+    let encoded = std.enc.base64_str(bytes, std.enc.Base64.Standard)
+    "data:image/webp;base64,${encoded}"
+}
+
 priv fn sources_view(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<agent.sources.Source> {
     let s = snapshot(state)
     s.sources
@@ -747,7 +756,7 @@ pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str 
 layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
 
     fn index() -> http.Response {
-        http.Response.html(200, http.SafeHtml.raw_trusted(agent.web.page()))
+        http.Response.html(200, http.SafeHtml.raw_trusted(agent.web.page(orb())))
     }
 
     /// Transcribe a recording.

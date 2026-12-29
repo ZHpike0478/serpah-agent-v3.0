@@ -519,6 +519,20 @@ panel** on the left, and the content sits beside them. The panel is
 glass like the rest of it and it stays put while the content scrolls;
 on a narrow window it becomes a bar across the top.
 
+Beside the conversation stands the **orb**: a glass sphere with light
+turning inside it. It floats, it breathes, and a sheen turns slowly
+across it. It is part of the theme rather than pasted on top of one —
+each theme gives it its own colour, so it turns cyan under Jarvis,
+red under HAL 9000 and orange under Ember, and its halo takes the
+theme's glow.
+
+The picture is `assets/orb.webp`, carried in the page as a data URI so
+the browser makes no second request. It started as a stock PNG whose
+"transparent" background was a **checkerboard drawn into the pixels**,
+not transparency at all, so the background was taken out and the
+result re-encoded as a webp with a real alpha channel: 1.17 MB became
+45 KB.
+
 | | |
 |---|---|
 | **Light** | pale, cool, white glass |

@@ -6,7 +6,7 @@ namespace agent.web
 /// script are all here, and the script talks to the same API everything
 /// else does. There is nothing here that the API cannot do - the page is
 /// a way to see and use the agent, not a second way to run it.
-pub fn page() -> str {
+pub fn page(orb: str) -> str {
     let b = std.text.Builder.new()
     b.push_str("<!doctype html>\n<html lang='en'>\n<head>\n")
     b.push_str("<meta charset='utf-8'>\n")
@@ -30,7 +30,7 @@ pub fn page() -> str {
     b.push_str("<div class='content'>\n")
     b.push_str("<header><span id='whoami'></span><div id='themes' class='themes'></div></header>\n")
     b.push_str("<main>\n")
-    b.push_str(panel_chat())
+    b.push_str(panel_chat(orb))
     b.push_str(panel_memory())
     b.push_str(panel_tools())
     b.push_str(panel_schedule())
@@ -45,9 +45,10 @@ fn tab(id: str, label: str) -> str {
     "<button class='tab' data-tab='${id}'>${label}</button>"
 }
 
-fn panel_chat() -> str {
+fn panel_chat(orb: str) -> str {
     let b = std.text.Builder.new()
     b.push_str("<section id='chat' class='panel on'>\n")
+    b.push_str("<div class='chat-wrap'>\n<div class='chat-main'>\n")
     b.push_str("<div id='log' class='log glass'></div>\n")
     b.push_str("<div class='row'><input id='say' placeholder='Say something to the agent' autofocus>")
     b.push_str("<select id='shape' title='The shape the answer must be in'><option value='any'>any</option>")
@@ -58,7 +59,11 @@ fn panel_chat() -> str {
     b.push_str("</button>")
     b.push_str("<button id='go'>Send</button></div>\n")
     b.push_str("<p class='hint'>One conversation, kept open in this tab. The agent can use its tools, ")
-    b.push_str("remember things, ask for approval, and take dictation.</p>\n</section>\n")
+    b.push_str("remember things, ask for approval, and take dictation.</p>\n")
+    b.push_str("</div>\n")
+    b.push_str("<div class='orb-pane'>\n")
+    b.push_str("<div class='orb'><img src='${orb}' alt=''><div class='sheen'></div></div>\n")
+    b.push_str("</div>\n</div>\n</section>\n")
     b.to_str()
 }
 
@@ -110,19 +115,19 @@ fn style() -> str {
     let b = std.text.Builder.new()
     b.push_str(":root{--bg:#0a0c11;--tint:radial-gradient(1000px 600px at 15% -10%,#1b2a4a,transparent 60%),radial-gradient(800px 500px at 85% 0%,#2a1b3d,transparent 55%);")
     b.push_str("--glass:rgba(255,255,255,.06);--glass-2:rgba(255,255,255,.10);--line:rgba(255,255,255,.13);")
-    b.push_str("--fg:#e8ecf4;--dim:#98a2b3;--accent:#6ea8ff;--accent-fg:#06101f;--glow:rgba(110,168,255,.28);--sheen:rgba(255,255,255,.28)}")
+    b.push_str("--fg:#e8ecf4;--dim:#98a2b3;--accent:#6ea8ff;--accent-fg:#06101f;--glow:rgba(110,168,255,.28);--sheen:rgba(255,255,255,.28);--orb-hue:0deg}")
     b.push_str("[data-theme='light']{--bg:#eef1f6;--tint:radial-gradient(1100px 600px at 20% -10%,#d3e4ff,transparent 60%),radial-gradient(900px 500px at 90% 0%,#ffe6f1,transparent 55%);")
     b.push_str("--glass:rgba(255,255,255,.55);--glass-2:rgba(255,255,255,.75);--line:rgba(16,26,54,.12);")
-    b.push_str("--fg:#131824;--dim:#5c6678;--accent:#2f6bff;--accent-fg:#ffffff;--glow:rgba(47,107,255,.22);--sheen:rgba(255,255,255,.9)}")
+    b.push_str("--fg:#131824;--dim:#5c6678;--accent:#2f6bff;--accent-fg:#ffffff;--glow:rgba(47,107,255,.22);--sheen:rgba(255,255,255,.9);--orb-hue:0deg}")
     b.push_str("[data-theme='jarvis']{--bg:#041018;--tint:radial-gradient(900px 620px at 50% -15%,#0b3a55,transparent 62%),radial-gradient(700px 500px at 90% 15%,#06263a,transparent 60%);")
     b.push_str("--glass:rgba(120,220,255,.07);--glass-2:rgba(120,220,255,.13);--line:rgba(120,220,255,.22);")
-    b.push_str("--fg:#e2f6ff;--dim:#71b6d0;--accent:#35e0ff;--accent-fg:#001820;--glow:rgba(53,224,255,.38);--sheen:rgba(190,245,255,.35)}")
+    b.push_str("--fg:#e2f6ff;--dim:#71b6d0;--accent:#35e0ff;--accent-fg:#001820;--glow:rgba(53,224,255,.38);--sheen:rgba(190,245,255,.35);--orb-hue:150deg}")
     b.push_str("[data-theme='hal']{--bg:#0b0708;--tint:radial-gradient(900px 620px at 50% -15%,#3d0b0d,transparent 62%),radial-gradient(700px 500px at 85% 10%,#1c0708,transparent 60%);")
     b.push_str("--glass:rgba(255,90,70,.06);--glass-2:rgba(255,90,70,.11);--line:rgba(255,120,90,.20);")
-    b.push_str("--fg:#ffe9e4;--dim:#c08a80;--accent:#ff3b30;--accent-fg:#1a0503;--glow:rgba(255,59,48,.38);--sheen:rgba(255,180,160,.28)}")
+    b.push_str("--fg:#ffe9e4;--dim:#c08a80;--accent:#ff3b30;--accent-fg:#1a0503;--glow:rgba(255,59,48,.38);--sheen:rgba(255,180,160,.28);--orb-hue:-25deg}")
     b.push_str("[data-theme='ember']{--bg:#120b07;--tint:radial-gradient(900px 620px at 20% -15%,#4d200a,transparent 62%),radial-gradient(800px 500px at 85% 5%,#2b1206,transparent 60%);")
     b.push_str("--glass:rgba(255,170,80,.07);--glass-2:rgba(255,170,80,.12);--line:rgba(255,170,90,.20);")
-    b.push_str("--fg:#ffeee0;--dim:#c39b79;--accent:#ff9d3d;--accent-fg:#1f0d03;--glow:rgba(255,157,61,.38);--sheen:rgba(255,215,170,.28)}")
+    b.push_str("--fg:#ffeee0;--dim:#c39b79;--accent:#ff9d3d;--accent-fg:#1f0d03;--glow:rgba(255,157,61,.38);--sheen:rgba(255,215,170,.28);--orb-hue:-40deg}")
     b.push_str("*{box-sizing:border-box}")
     b.push_str("body{margin:0;min-height:100vh;display:flex;color:var(--fg);font:14px/1.55 ui-sans-serif,system-ui,'Segoe UI',sans-serif;")
     b.push_str("background:var(--bg);background-image:var(--tint);background-attachment:fixed;transition:background .3s,color .3s}")
@@ -144,6 +149,22 @@ fn style() -> str {
     b.push_str("nav{display:flex;flex-direction:column;gap:6px}")
     b.push_str("@media (max-width:620px){body{flex-direction:column}.side{width:100%;flex:0 0 auto;min-height:0;position:static;padding:12px}")
     b.push_str("nav{flex-direction:row;flex-wrap:wrap}}")
+    b.push_str(".chat-wrap{display:grid;grid-template-columns:minmax(0,1fr) 208px;gap:18px;align-items:start}")
+    b.push_str(".chat-main{min-width:0}")
+    b.push_str(".orb-pane{display:flex;flex-direction:column;align-items:center;position:sticky;top:12px}")
+    b.push_str(".orb{position:relative;width:100%;max-width:202px}")
+    b.push_str(".orb img{width:100%;display:block;filter:hue-rotate(var(--orb-hue)) drop-shadow(0 16px 34px var(--glow));animation:orbFloat 7.5s ease-in-out infinite}")
+    b.push_str(".orb::before{content:'';position:absolute;left:-18%;right:-18%;top:-14%;bottom:-14%;border-radius:50%;")
+    b.push_str("background:radial-gradient(circle at 50% 44%,var(--glow),transparent 66%);animation:orbBreathe 6s ease-in-out infinite;pointer-events:none}")
+    b.push_str(".orb .sheen{position:absolute;inset:0;border-radius:50%;pointer-events:none;")
+    b.push_str("background:conic-gradient(from 0deg,transparent 0 58%,var(--sheen) 76%,transparent 90%);mix-blend-mode:screen;")
+    b.push_str("mask-image:radial-gradient(circle at 50% 42%,#000 50%,transparent 66%);")
+    b.push_str("-webkit-mask-image:radial-gradient(circle at 50% 42%,#000 50%,transparent 66%);animation:orbSpin 28s linear infinite}")
+    b.push_str("@keyframes orbFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}")
+    b.push_str("@keyframes orbBreathe{0%,100%{opacity:.4;transform:scale(.97)}50%{opacity:.95;transform:scale(1.07)}}")
+    b.push_str("@keyframes orbSpin{to{transform:rotate(360deg)}}")
+    b.push_str("@media (prefers-reduced-motion:reduce){.orb img,.orb::before,.orb .sheen{animation:none}}")
+    b.push_str("@media (max-width:660px){.chat-wrap{grid-template-columns:minmax(0,1fr)}.orb-pane{order:-1;position:static}.orb{max-width:150px}}")
     b.push_str(".tab{background:transparent;border:1px solid var(--line);color:var(--dim);padding:7px 13px;border-radius:11px;cursor:pointer;font:inherit;text-align:left;width:100%}")
     b.push_str(".tab:hover{color:var(--fg)}.tab.on{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600;box-shadow:0 0 20px var(--glow)}")
     b.push_str("main{padding:22px;max-width:980px}")
