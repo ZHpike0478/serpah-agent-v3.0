@@ -135,6 +135,8 @@ pub fn run_one(paths: Paths, job: agent.cron.Job, now_text: str, runner: Runner)
         toolsets: [],
         artifact_db: paths.artifact_db.clone(),
         session_id: session_id.clone(),
+        mem_source: "",
+        is_windows: false,
         approvals_mode: agent.approvals.MODE_UNATTENDED,
         approval_db: paths.approval_db.clone(),
     }

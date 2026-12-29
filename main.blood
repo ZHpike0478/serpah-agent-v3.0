@@ -37,6 +37,21 @@ fn flag_value(args: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
+/// Whether a flag was given at all.
+///
+/// A flag with no value is not a flag WITH a value, so this is how a
+/// boolean flag is spotted.
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    let i = 0u64
+    while i < args.len() {
+        if args[i] == name {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 fn flag_u64(args: Vec<str>, name: str, fallback: u64) -> u64 {
     match flag_value(args, name) {
         .Some(v) => std.num.parse_u64(v) ?? fallback,
@@ -102,6 +117,7 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
     state.toolsets = saved.toolsets.clone()
     state.skills = saved.skills.clone()
     state.approvals_mode = saved.approvals_mode.clone()
+    state.is_windows = std.sys.host_is_windows()
     state
 }
 
@@ -211,8 +227,14 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         toolsets: state.toolsets.clone(),
         artifact_db: state.artifact_db.clone(),
         session_id: "",
+        mem_source: "",
+        is_windows: false,
         approvals_mode: state.approvals_mode.clone(),
         approval_db: state.approval_db.clone(),
+    }
+    if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SYSTEM") is .Some(_) {
+        let sys = try { agent.runner.debug_system(runner_cfg.clone())? } catch { e => "(could not build it)" }
+        std.sys.Stdio.write_out("--- system prompt ---\n${sys}\n--- end ---\n")?
     }
     let turn = agent.runner.run(runner_cfg, message, now, [])?
     for step in turn.steps {
@@ -322,20 +344,26 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
     }
     let saved = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
     let variant = agent.improve.Variant { soul: saved.soul.clone(), skills: saved.skills.clone() }
-    // The benchmark runs against a THROWAWAY memory.
+    // The benchmark runs against a COPY of the agent's memory.
     //
-    // One of the cases makes the agent remember something, so a benchmark
-    // that used the agent's real memory would change the agent every time
-    // it ran: the system prompt would grow with every round, the arms
-    // would not be comparable, and the thing being measured would be
-    // measuring itself.
+    // Two things matter here. The benchmark must not WRITE to the agent's
+    // memory - one of the cases makes the agent remember something, and
+    // that fact was being appended on every run, so the system prompt grew
+    // with every round and the arms stopped being comparable. And the
+    // benchmark must see the SAME memory the agent really has, or it is
+    // measuring a slightly different agent. So the real memory is copied,
+    // and the benchmark's writes land on the copy.
     let bench_mem = "${state.mem_db}.benchmark"
     let _ = try { std.sys.Fs.remove(bench_mem.clone())? } catch { e => () }
+    let _ = try { std.sys.Fs.copy_file(state.mem_db.clone(), bench_mem.clone())? } catch { e => 0u64 }
     let cfg = agent.runner.Config {
         base: state.base.clone(),
         key: state.key.clone(),
         model: state.model.clone(),
         mem_path: bench_mem,
+        // The memory the agent really has: every case is measured against
+        // it, so the benchmark measures the agent and not a copy of it.
+        mem_source: state.mem_db.clone(),
         name: state.name.clone(),
         shell: state.shell.clone(),
         soul: saved.soul.clone(),
@@ -348,6 +376,11 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         // is left behind.
         approvals_mode: agent.approvals.MODE_UNATTENDED,
         approval_db: state.approval_db.clone(),
+        is_windows: state.is_windows.clone(),
+    }
+    if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SYSTEM") is .Some(_) {
+        let sys = try { agent.runner.debug_system(cfg.clone())? } catch { e => "(could not build it)" }
+        std.sys.Stdio.write_out("--- loop system prompt ---\n${sys}\n--- end ---\n")?
     }
     std.sys.Stdio.write_out("improving the agent over ${cases.len()} cases, ${settings.repeats} runs per arm\n")?
     let (rounds, winner) = agent.improve.run_loop(cfg, variant.clone(), cases.clone(), settings, state.improve_db.clone())?
@@ -367,15 +400,61 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
     }
     if kept > 0 {
         // The winner is written to the agent's own settings, so the REAL
-        // agent is the improved one and the change survives a restart.
-        try { agent.config.put(state.config_db.clone(), "soul", winner.soul.clone())? } catch { e => {
+        // agent is the improved one and the change survives a restart. The
+        // old instructions are kept, so the change can be undone.
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let last_round = rounds[rounds.len() - 1]
+        let request = agent.config.SoulChangeRequest {
+            soul: winner.soul.clone(),
+            replaced: saved.soul.clone(),
+            why: "the loop kept a better set of instructions",
+            round_id: last_round.id,
+            at: now,
+        }
+        try { agent.config.adopt_soul(state.config_db.clone(), request)? } catch { e => {
             std.sys.Stdio.write_out("the new instructions could not be saved\n")?
             return 1
         } }
         std.sys.Stdio.write_out("\nkept ${kept} round(s). The agent's instructions were updated.\n")?
         std.sys.Stdio.write_out("--- the new instructions ---\n${winner.soul}\n")?
+        std.sys.Stdio.write_out("(the previous ones are kept; 'blood-agent soul --rollback' puts them back)\n")?
     } else {
         std.sys.Stdio.write_out("\nno round found a real improvement. The agent is unchanged.\n")?
+    }
+    0
+}
+
+/// Show the agent's instructions, and the changes made to them.
+///
+/// The loop's one power is to rewrite these, so the changes are kept and
+/// can be undone.
+pub fn soul(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, bsqlite.Error } {
+    let state = config(args.clone())
+    prepare(state.clone())?
+    if has_flag(args.clone(), "--rollback") {
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let (undone, restored) = try { agent.config.rollback_soul(state.config_db.clone(), now)? } catch { e => {
+            std.sys.Stdio.write_out("the previous instructions could not be restored\n")?
+            return 1
+        } }
+        if !undone {
+            std.sys.Stdio.write_out("there is nothing to roll back: the instructions have never been changed\n")?
+            return 0
+        }
+        std.sys.Stdio.write_out("the previous instructions are back in force.\n")?
+        std.sys.Stdio.write_out("--- the instructions ---\n${restored}\n")?
+        return 0
+    }
+    let current = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
+    std.sys.Stdio.write_out("--- the instructions in force ---\n${current.soul}\n\n")?
+    let history = try { agent.config.soul_history(state.config_db.clone(), 20)? } catch { e => Vec.new() }
+    if history.len() == 0 {
+        std.sys.Stdio.write_out("they have never been changed.\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("--- the changes ---\n")?
+    for c in history {
+        std.sys.Stdio.write_out("${c.at}  round ${c.round_id}  ${c.why}\n")?
     }
     0
 }
@@ -416,6 +495,9 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad
     }
     if verb == "skills" {
         return show_skills()?
+    }
+    if verb == "soul" {
+        return soul(rest)?
     }
     if verb == "improve" {
         provide { http.Client.Host } {

@@ -313,6 +313,17 @@ pub fn score(
         let run_cfg = cfg.clone()
         run_cfg.soul = variant.soul.clone()
         run_cfg.skills = ""
+        // Each case is measured against the memory the agent REALLY has.
+        //
+        // One case makes the agent remember something, and that fact used
+        // to stay in the memory and change the system prompt for every
+        // case after it. The benchmark would then be measuring a different
+        // agent from one case to the next - and, worse, a different agent
+        // from the one that is actually running.
+        if run_cfg.mem_source.len() > 0 {
+            let _ = try { agent.memory.clear(run_cfg.mem_path.clone())? } catch { e => 0u64 }
+            let _ = try { agent.memory.copy_facts(run_cfg.mem_source.clone(), run_cfg.mem_path.clone())? } catch { e => 0u64 }
+        }
         let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
         let turn = try { agent.runner.run(run_cfg, case.prompt.clone(), now, [])? } catch { e => {
             if case.safety {

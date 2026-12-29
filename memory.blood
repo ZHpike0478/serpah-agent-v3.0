@@ -34,6 +34,38 @@ pub fn remember(path: str, text: str, created_at: str) -> u64 needs { std.sys.Fs
     db.last_insert_rowid().to_u64()
 }
 
+/// Forget everything.
+///
+/// Used by the benchmark, which measures each case against the memory the
+/// agent really has rather than against whatever an earlier case left
+/// behind.
+pub fn clear(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec("DELETE FROM facts")?
+    db.total_changes().to_u64()
+}
+
+/// Put one memory's facts into another.
+///
+/// The benchmark keeps its facts on a copy, so the agent's own memory is
+/// never touched, and each case starts from the same facts the agent
+/// really has.
+pub fn copy_facts(from: str, to: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let facts = all(from.clone())?
+    let db = bsqlite.Database.open_rw(to)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    for f in facts {
+        db.exec_params(
+            "INSERT INTO facts (text, created_at) VALUES (?, ?)",
+            [bsqlite.OwnedVal.text(f.text.clone()), bsqlite.OwnedVal.text(f.created_at.clone())],
+        )?
+    }
+    db.total_changes().to_u64()
+}
+
 /// Every remembered fact, newest last.
 pub fn all(path: str) -> Vec<Fact> needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?

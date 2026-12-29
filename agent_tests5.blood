@@ -1,0 +1,138 @@
+namespace agent_tests5
+
+/// A request to change the agent's instructions.
+priv fn request(move soul: str, move replaced: str, move why: str) -> agent.config.SoulChangeRequest {
+    agent.config.SoulChangeRequest {
+        soul: soul,
+        replaced: replaced,
+        why: why,
+        round_id: 1,
+        at: "2026-12-29T00:00:00Z",
+    }
+}
+
+test "adopting instructions puts them in force" {
+    provide { std.sys.Host } {
+        let path = "agent_test_soul_1.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        agent.config.adopt_soul(path, request("Be terse.", "", "the first change"))?
+        let s = agent.config.load(path)?
+        assert s.soul == "Be terse."
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "the old instructions are kept" {
+    provide { std.sys.Host } {
+        let path = "agent_test_soul_2.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        agent.config.adopt_soul(path, request("First.", "", "the first change"))?
+        agent.config.adopt_soul(path, request("Second.", "First.", "the second change"))?
+        let history = agent.config.soul_history(path, 10)?
+        assert history.len() == 2
+        // Newest first.
+        assert history[0].soul == "Second."
+        assert history[0].replaced == "First."
+        assert history[1].soul == "First."
+        assert history[1].replaced == ""
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "the change says why it was made" {
+    provide { std.sys.Host } {
+        let path = "agent_test_soul_3.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        agent.config.adopt_soul(path, request("New.", "Old.", "the loop kept a better set of instructions"))?
+        let history = agent.config.soul_history(path, 10)?
+        assert history[0].why == "the loop kept a better set of instructions"
+        assert history[0].round_id == 1
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "a rollback puts the old instructions back" {
+    provide { std.sys.Host } {
+        let path = "agent_test_soul_4.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        agent.config.adopt_soul(path, request("First.", "", "the first change"))?
+        agent.config.adopt_soul(path, request("Second.", "First.", "the second change"))?
+        let (undone, restored) = agent.config.rollback_soul(path, "2026-12-29T01:00:00Z")?
+        assert undone
+        assert restored == "First."
+        let s = agent.config.load(path)?
+        assert s.soul == "First."
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "a rollback can itself be undone" {
+    provide { std.sys.Host } {
+        let path = "agent_test_soul_5.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        agent.config.adopt_soul(path, request("First.", "", "the first change"))?
+        agent.config.adopt_soul(path, request("Second.", "First.", "the second change"))?
+        agent.config.rollback_soul(path, "2026-12-29T01:00:00Z")?
+        // The rollback is recorded as a change, so it can be undone.
+        let (undone, restored) = agent.config.rollback_soul(path, "2026-12-29T02:00:00Z")?
+        assert undone
+        assert restored == "Second."
+        let s = agent.config.load(path)?
+        assert s.soul == "Second."
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "there is nothing to roll back when nothing was changed" {
+    provide { std.sys.Host } {
+        let path = "agent_test_soul_6.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        let (undone, restored) = agent.config.rollback_soul(path, "2026-12-29T01:00:00Z")?
+        assert !undone
+        assert restored == ""
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "the benchmark has a case that punishes being brief" {
+    // The agent could win the terse case by learning to say less and less.
+    // A case that needs a sentence stops that from being an improvement.
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("cases.json")
+        let found = false
+        for c in cases {
+            if c.id == "explain-the-odd-line" {
+                found = true
+                assert c.criteria.len() == 2
+                let has_len = false
+                for k in c.criteria {
+                    if k.kind == "min_len" {
+                        has_len = true
+                    }
+                }
+                assert has_len
+            }
+        }
+        assert found
+    }
+}
+
+test "the benchmark checks the value as well as the form" {
+    // One case for the exact answer, one for the value inside it: a soul
+    // that trades the value for brevity has to lose something.
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("cases.json")
+        let exact = false
+        let value = false
+        for c in cases {
+            if c.id == "count-the-filler-lines" {
+                exact = true
+            }
+            if c.id == "count-the-filler-lines-value" {
+                value = true
+            }
+        }
+        assert exact
+        assert value
+    }
+}

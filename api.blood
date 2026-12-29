@@ -40,6 +40,8 @@ pub struct State {
     pub improve_db: str
     /// The conversation the last turn belongs to.
     pub session_id: str
+    /// Whether this machine is a Windows one.
+    pub is_windows: bool
 }
 
 @derive(std.Json, Eq, Show)
@@ -228,6 +230,17 @@ pub struct ApprovalView {
     pub created_at: str
 }
 
+/// A change to the agent's instructions.
+@derive(std.Json, Eq, Show)
+pub struct SoulChangeView {
+    pub id: u64
+    pub at: str
+    pub soul: str
+    pub replaced: str
+    pub why: str
+    pub round_id: u64
+}
+
 @derive(std.Json, Eq, Show)
 pub struct ImproveRoundView {
     pub id: u64
@@ -396,6 +409,14 @@ service Agent {
     /// The rounds of the self-improvement loop.
     @http.get(path: "/api/improve/rounds")
     fn list_improve_rounds() -> Vec<ImproveRoundView>
+
+    /// The changes made to the agent's instructions.
+    @http.get(path: "/api/soul")
+    fn list_soul_changes() -> Vec<SoulChangeView>
+
+    /// Put the previous instructions back.
+    @http.post(path: "/api/soul/rollback")
+    fn rollback_soul() -> SoulChangeView fails { AgentError }
 }
 
 /// The state a fresh agent starts with.
@@ -423,6 +444,7 @@ pub fn default_state() -> State {
         approval_db: "data/approvals.sqlite",
         improve_db: "data/improve.sqlite",
         session_id: "",
+        is_windows: false,
     }
 }
 
@@ -454,6 +476,7 @@ priv fn snapshot(state: std.sync.Shared<std.sync.Mutex<State>>) -> State {
             approval_db: st.approval_db.clone(),
             improve_db: st.improve_db.clone(),
             session_id: st.session_id.clone(),
+            is_windows: st.is_windows.clone(),
         }
     })
 }
@@ -729,6 +752,8 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             toolsets: s.toolsets.clone(),
             artifact_db: s.artifact_db.clone(),
             session_id: id.clone(),
+            mem_source: "",
+            is_windows: s.is_windows.clone(),
             approvals_mode: s.approvals_mode.clone(),
             approval_db: s.approval_db.clone(),
         }
@@ -1097,6 +1122,45 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         decide_approval(state, id, false)?
     }
 
+    fn list_soul_changes() -> Vec<SoulChangeView> {
+        let s = snapshot(state)
+        let out: Vec<SoulChangeView> = Vec.new()
+        let history = try { agent.config.soul_history(s.config_db, 50)? } catch { e => return out }
+        for c in history {
+            out.push(SoulChangeView {
+                id: c.id,
+                at: c.at.clone(),
+                soul: c.soul.clone(),
+                replaced: c.replaced.clone(),
+                why: c.why.clone(),
+                round_id: c.round_id,
+            })
+        }
+        out
+    }
+
+    fn rollback_soul() -> SoulChangeView fails { AgentError } {
+        let s = snapshot(state)
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let (undone, restored) = try { agent.config.rollback_soul(s.config_db.clone(), now)? } catch {
+            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
+                fail AgentError { detail: "the previous instructions could not be restored" }
+            },
+            _ => fail AgentError { detail: "the previous instructions could not be restored" },
+        }
+        if !undone {
+            fail AgentError { detail: "there is nothing to roll back" }
+        }
+        SoulChangeView {
+            id: 0,
+            at: now,
+            soul: restored.clone(),
+            replaced: "",
+            why: "rolled back",
+            round_id: 0,
+        }
+    }
+
     fn list_improve_rounds() -> Vec<ImproveRoundView> {
         let s = snapshot(state)
         let out: Vec<ImproveRoundView> = Vec.new()
@@ -1143,6 +1207,8 @@ priv fn decide_approval(state: std.sync.Shared<std.sync.Mutex<State>>, id: str, 
         session_id: pending.session_id.clone(),
         approvals_mode: s.approvals_mode.clone(),
         approval_db: s.approval_db.clone(),
+        mem_source: "",
+        is_windows: false,
     }
     let turn = try { agent.runner.resume(cfg, parsed, approved, now)? } catch {
         std.NotFound { .. } => fail std.NotFound {},

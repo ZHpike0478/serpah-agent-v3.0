@@ -44,6 +44,18 @@ pub struct Config {
     pub approvals_mode: str
     /// Where the approvals waiting for a person live.
     pub approval_db: str
+    /// Whether this machine is a Windows one.
+    ///
+    /// The agent is told what shell it has, because it was reaching for
+    /// Unix commands on a Windows machine, failing, and then reading whole
+    /// files into its context to work the answer out by hand.
+    pub is_windows: bool
+    /// The memory the agent REALLY has.
+    ///
+    /// The benchmark measures each case against this, not against whatever
+    /// an earlier case left behind. Empty means "no reset": the agent's own
+    /// memory is used as it stands.
+    pub mem_source: str
 }
 
 /// How many times the agent may go back to the model in one turn.
@@ -72,6 +84,16 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
     out.push_str("Use a tool when the answer is a fact about the machine or the world; ")
     out.push_str("answer directly when it is something you know.\n")
     out.push_str("Call one tool at a time, read its result, then decide what to do next.\n")
+    // The agent has to be told what environment it is in. It was reaching
+    // for Unix commands on a Windows machine, failing, and then reading
+    // whole files into its context to work it out by hand.
+    if cfg.is_windows {
+        out.push_str("Your commands run in cmd.exe, the Windows command processor. ")
+        out.push_str("Use Windows commands - findstr, find, type, dir, more - not Unix ones like grep, cat, wc, head or tail. ")
+        out.push_str("A command that does not exist will fail and waste a turn.\n")
+    } else {
+        out.push_str("Your commands run in a Unix shell.\n")
+    }
     if cfg.soul.len() > 0 {
         out.push_str("\n")
         out.push_str(cfg.soul)
@@ -86,6 +108,15 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
         out.push_str(memory)
     }
     out.to_str()
+}
+
+/// The system prompt this agent would use, exactly as a turn would build it.
+///
+/// Used to compare two paths that ought to be the same.
+pub fn debug_system(cfg: Config) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets.clone())
+    let memory = agent.memory.digest(cfg.mem_path.clone())?
+    system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory)
 }
 
 /// Run one turn: the user says something, the agent works until it answers.

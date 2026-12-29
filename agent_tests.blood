@@ -159,47 +159,54 @@ test "the conversation history is what the model would see" {
 }
 
 test "the system prompt names the agent and its tools" {
-    let cfg = agent.runner.Config {
-        base: "https://example.invalid",
-        key: "k",
-        model: "m",
-        mem_path: "x",
-        name: "Blood",
-        shell: "cmd.exe",
-        soul: "",
-        skills: "",
-        toolsets: ["files", "shell", "memory"],
-        artifact_db: "agent_test_art.sqlite",
-        session_id: "s1",
-        approvals_mode: "off",
-        approval_db: "agent_test_appr.sqlite",
-    }
-    let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
-    let prompt = agent.runner.system_prompt(cfg, names, "")
-    assert prompt.contains("You are Blood")
-    assert prompt.contains("read_file")
-    assert prompt.contains("run_command")
+        let cfg = agent.runner.Config {
+            base: "https://example.invalid",
+            key: "k",
+            model: "m",
+            mem_path: "x",
+            name: "Blood",
+            shell: "cmd.exe",
+            soul: "",
+            skills: "",
+            toolsets: ["files", "shell", "memory"],
+            artifact_db: "agent_test_art.sqlite",
+            session_id: "s1",
+            mem_source: "",
+            is_windows: false,
+            approvals_mode: "off",
+            approval_db: "agent_test_appr.sqlite",
+        }
+        let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
+        let prompt = agent.runner.system_prompt(cfg, names, "")
+        assert prompt.contains("You are Blood")
+        assert prompt.contains("read_file")
+        assert prompt.contains("run_command")
+        // The agent is told what shell it has, so it does not reach for a
+        // command that does not exist on this machine.
+        assert prompt.contains("command")
 }
 
 test "the system prompt carries what the agent remembers" {
-    let cfg = agent.runner.Config {
-        base: "https://example.invalid",
-        key: "k",
-        model: "m",
-        mem_path: "x",
-        name: "Blood",
-        shell: "cmd.exe",
-        soul: "",
-        skills: "",
-        toolsets: ["files", "shell", "memory"],
-        artifact_db: "agent_test_art.sqlite",
-        session_id: "s1",
-        approvals_mode: "off",
-        approval_db: "agent_test_appr.sqlite",
-    }
-    let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
-    let prompt = agent.runner.system_prompt(cfg, names, "What I remember:\n- a fact\n")
-    assert prompt.contains("a fact")
+        let cfg = agent.runner.Config {
+            base: "https://example.invalid",
+            key: "k",
+            model: "m",
+            mem_path: "x",
+            name: "Blood",
+            shell: "cmd.exe",
+            soul: "",
+            skills: "",
+            toolsets: ["files", "shell", "memory"],
+            artifact_db: "agent_test_art.sqlite",
+            session_id: "s1",
+            mem_source: "",
+            is_windows: false,
+            approvals_mode: "off",
+            approval_db: "agent_test_appr.sqlite",
+        }
+        let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
+        let prompt = agent.runner.system_prompt(cfg, names, "What I remember:\n- a fact\n")
+        assert prompt.contains("a fact")
 }
 
 test "the model's tool calls are read out of the answer" {

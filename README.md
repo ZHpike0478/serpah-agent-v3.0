@@ -182,6 +182,23 @@ A scheduled job runs in `unattended` mode: nobody is watching it, so a
 command that would need a person is refused and the run is recorded as
 failed.
 
+## The agent's instructions
+
+The loop's one power is to rewrite the agent's **soul** — the instructions
+it runs with. That power has a way back:
+
+| command | what it does |
+|---|---|
+| `blood-agent soul` | the instructions in force, and every change made to them |
+| `blood-agent soul --rollback` | put the previous instructions back |
+
+Every adoption records the instructions it replaced, why it was changed,
+and the round that caused it. A rollback is itself recorded as a change,
+so a rollback can be undone too.
+
+`GET /api/soul` shows the history; `POST /api/soul/rollback` undoes the
+last change.
+
 ## The self-improvement loop
 
 The agent can measure itself and change its own instructions.
@@ -194,8 +211,19 @@ a loop can safely make on its own is to say things differently.
 makes the agent remember something. Run against the agent's real memory,
 that fact was appended on every run, so the system prompt grew with every
 round, the arms stopped being comparable, and the thing being measured was
-measuring itself. The benchmark therefore runs against a throwaway memory
-file that is deleted before each run.
+measuring itself.
+
+So the benchmark keeps its facts on a **copy** of the agent's memory, and
+**each case is reset to the agent's real memory before it runs**. Two
+things follow: the agent's own memory is never touched (verified: 0 facts
+after a full run), and every case is measured against the same memory the
+agent really has — so the benchmark measures the agent, not a copy of it.
+
+**The agent is told what environment it is in.** It was reaching for Unix
+commands on a Windows machine, failing, and then reading whole files into
+its context to work the answer out by hand — which made it slower, less
+accurate, and verbose. The system prompt now names the shell and says
+which commands exist.
 
 **How a round works.**
 
@@ -317,11 +345,12 @@ teaches the model to believe it.
 | a question | the turn stopped with a `pending_approval` and the reason |
 | approving it | the tool ran and the turn resumed to a final answer |
 | denying it | the tool did NOT run and the turn still finished |
-| the loop | incumbent 6,6,6 → candidate 7,7,7 over three runs each: kept |
-| the loop's improvement | the same agent, outside the loop, answered `499` three times in a row |
+| the loop | incumbent 8,8,8 → candidate 9,9,9 over three runs each: kept |
+| the loop's improvement | the same agent, outside the loop, gave the bare value in 5 of 6 runs |
 | the benchmark | left the agent's real memory untouched (0 facts) and kept its own |
+| the agent's environment | told it it is in cmd.exe, so it stops reaching for `grep` |
 
-`blood test` 119/119, `blood lint` clean on this package's own code.
+`blood test` 127/127, `blood lint` clean on this package's own code.
 
 ## Notes on Blood
 

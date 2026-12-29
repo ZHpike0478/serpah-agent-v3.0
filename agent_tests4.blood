@@ -215,7 +215,7 @@ test "a plain proposal is kept as it is" {
 test "the cases file is read" {
     provide { std.sys.Host } {
         let cases = agent.improve.load_cases("cases.json")
-        assert cases.len() == 7
+        assert cases.len() == 9
         assert cases[0].id == "find-the-gate"
         assert cases[0].criteria.len() == 1
         assert cases[0].criteria[0].kind == "contains"
