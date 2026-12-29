@@ -62,17 +62,17 @@ pub fn record(path: str, spec: NewArtifact) -> Artifact needs { std.sys.Fs } fai
     let now = spec.now.clone()
     let existing = db.query_params(
         "SELECT id, kind, title, value, session_id, created_at, versions FROM artifacts WHERE id = ?",
-        [bsqlite.OwnedVal.text(id.clone())],
+        [bsqlite.OwnedVal.text(id)],
     )?
     if existing.len() > 0 {
         let versions = int_at(existing, 0, 6) + 1
         db.exec_params(
             "UPDATE artifacts SET title = ?, value = ?, versions = ? WHERE id = ?",
             [
-                bsqlite.OwnedVal.text(title.clone()),
-                bsqlite.OwnedVal.text(value.clone()),
+                bsqlite.OwnedVal.text(title),
+                bsqlite.OwnedVal.text(value),
                 bsqlite.OwnedVal.Int(versions.to_i64()),
-                bsqlite.OwnedVal.text(id.clone()),
+                bsqlite.OwnedVal.text(id),
             ],
         )?
         return Artifact {
@@ -88,12 +88,12 @@ pub fn record(path: str, spec: NewArtifact) -> Artifact needs { std.sys.Fs } fai
     db.exec_params(
         "INSERT INTO artifacts (id, kind, title, value, session_id, created_at, versions) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [
-            bsqlite.OwnedVal.text(id.clone()),
-            bsqlite.OwnedVal.text(kind.clone()),
-            bsqlite.OwnedVal.text(title.clone()),
-            bsqlite.OwnedVal.text(value.clone()),
-            bsqlite.OwnedVal.text(session_id.clone()),
-            bsqlite.OwnedVal.text(now.clone()),
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(kind),
+            bsqlite.OwnedVal.text(title),
+            bsqlite.OwnedVal.text(value),
+            bsqlite.OwnedVal.text(session_id),
+            bsqlite.OwnedVal.text(now),
             bsqlite.OwnedVal.Int(1),
         ],
     )?

@@ -104,13 +104,13 @@ pub fn write(dir: str, skill: NewSkill) -> Option<str> needs { std.sys.Fs } {
         return .None
     }
     let dir_path = "${dir}/${safe}"
-    let made = try { std.sys.Fs.make_dir_all(dir_path.clone())? } catch { e => return .None }
+    let _made = try { std.sys.Fs.make_dir_all(dir_path)? } catch { std.sys.IoError { .. } => return .None }
     let path = "${dir_path}/SKILL.md"
     // The description goes on one line: a newline in it would end the
     // front matter early and the skill would be read as a different one.
     let one_line = std.text.join(std.text.split(description, "\n"), " ")
     let text = "---\nname: ${safe}\ndescription: ${one_line}\n---\n\n${body}"
-    let wrote = try { std.sys.write_text(path.clone(), text)? } catch { e => return .None }
+    let _wrote = try { std.sys.write_text(path, text)? } catch { std.sys.IoError { .. } => return .None }
     .Some(path)
 }
 

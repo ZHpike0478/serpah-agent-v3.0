@@ -204,7 +204,7 @@ pub fn matches(rule: Rule, tool: str, text: str) -> bool {
         }
     }
     if rule.also.len() > 0 {
-        if !std.text.contains(hay, std.text.lower(rule.also.clone())) {
+        if !std.text.contains(hay, std.text.lower(rule.also)) {
             return false
         }
     }
@@ -242,23 +242,23 @@ pub fn decide(mode: str, tool: str, arguments: str) -> Decision {
     }
     // A mode nobody recognises falls back to the safest one. A typo must
     // not quietly turn the gate off.
-    let mode = if mode == MODE_SMART || mode == MODE_UNATTENDED || mode == MODE_MANUAL {
+    let gate = if mode == MODE_SMART || mode == MODE_UNATTENDED || mode == MODE_MANUAL {
         mode
     } else {
         MODE_MANUAL
     }
-    let text = subject(tool, arguments.clone())
+    let text = subject(tool, arguments)
     for rule in rules() {
-        if !matches(rule, tool, text.clone()) {
+        if !matches(rule, tool, text) {
             continue
         }
         if rule.action == "deny" {
             return Decision { action: "deny", reason: rule.reason.clone() }
         }
-        if mode == MODE_SMART {
+        if gate == MODE_SMART {
             continue
         }
-        if mode == MODE_UNATTENDED {
+        if gate == MODE_UNATTENDED {
             // Nobody is there to answer, so a question becomes a refusal.
             return Decision { action: "deny", reason: "${rule.reason} (no one was there to approve it)" }
         }
@@ -295,15 +295,15 @@ pub fn create(path: str, spec: NewPending) -> u64 needs { std.sys.Fs } fails { b
     db.exec_params(
         "INSERT INTO approvals (session_id, tool, arguments, reason, status, created_at, decided_at, messages, call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            bsqlite.OwnedVal.text(spec.session_id.clone()),
-            bsqlite.OwnedVal.text(spec.tool.clone()),
-            bsqlite.OwnedVal.text(spec.arguments.clone()),
-            bsqlite.OwnedVal.text(spec.reason.clone()),
+            bsqlite.OwnedVal.text(spec.session_id),
+            bsqlite.OwnedVal.text(spec.tool),
+            bsqlite.OwnedVal.text(spec.arguments),
+            bsqlite.OwnedVal.text(spec.reason),
             bsqlite.OwnedVal.text("pending"),
-            bsqlite.OwnedVal.text(spec.created_at.clone()),
+            bsqlite.OwnedVal.text(spec.created_at),
             bsqlite.OwnedVal.text(""),
-            bsqlite.OwnedVal.text(spec.messages.clone()),
-            bsqlite.OwnedVal.text(spec.call_id.clone()),
+            bsqlite.OwnedVal.text(spec.messages),
+            bsqlite.OwnedVal.text(spec.call_id),
         ],
     )?
     db.last_insert_rowid().to_u64()
@@ -347,7 +347,7 @@ pub fn decide_on(path: str, id: u64, status: str, now: str) -> u64 needs { std.s
     db.exec(SCHEMA)?
     db.exec_params(
         "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?",
-        [bsqlite.OwnedVal.text(status.clone()), bsqlite.OwnedVal.text(now.clone()), bsqlite.OwnedVal.Int(id.to_i64())],
+        [bsqlite.OwnedVal.text(status), bsqlite.OwnedVal.text(now), bsqlite.OwnedVal.Int(id.to_i64())],
     )?
     db.total_changes().to_u64()
 }

@@ -64,10 +64,10 @@ pub fn create(path: str, spec: NewSession) -> Session needs { std.sys.Fs } fails
     db.exec(SCHEMA)?
     db.exec(MSG_SCHEMA)?
     let params = [
-        bsqlite.OwnedVal.text(spec.id.clone()),
-        bsqlite.OwnedVal.text(spec.title.clone()),
-        bsqlite.OwnedVal.text(spec.now.clone()),
-        bsqlite.OwnedVal.text(spec.now.clone()),
+        bsqlite.OwnedVal.text(spec.id),
+        bsqlite.OwnedVal.text(spec.title),
+        bsqlite.OwnedVal.text(spec.now),
+        bsqlite.OwnedVal.text(spec.now),
     ]
     db.exec_params("INSERT OR REPLACE INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)", params)?
     Session { id: spec.id.clone(), title: spec.title.clone(), created_at: spec.now.clone(), updated_at: spec.now.clone() }
@@ -110,13 +110,13 @@ pub fn append(path: str, msg: NewMessage) -> u64 needs { std.sys.Fs } fails { bs
     db.exec(SCHEMA)?
     db.exec(MSG_SCHEMA)?
     let params = [
-        bsqlite.OwnedVal.text(msg.session_id.clone()),
-        bsqlite.OwnedVal.text(msg.role.clone()),
-        bsqlite.OwnedVal.text(msg.content.clone()),
-        bsqlite.OwnedVal.text(msg.now.clone()),
+        bsqlite.OwnedVal.text(msg.session_id),
+        bsqlite.OwnedVal.text(msg.role),
+        bsqlite.OwnedVal.text(msg.content),
+        bsqlite.OwnedVal.text(msg.now),
     ]
     db.exec_params("INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)", params)?
-    db.exec_params("UPDATE sessions SET updated_at = ? WHERE id = ?", [bsqlite.OwnedVal.text(msg.now.clone()), bsqlite.OwnedVal.text(msg.session_id.clone())])?
+    db.exec_params("UPDATE sessions SET updated_at = ? WHERE id = ?", [bsqlite.OwnedVal.text(msg.now), bsqlite.OwnedVal.text(msg.session_id)])?
     db.last_insert_rowid().to_u64()
 }
 

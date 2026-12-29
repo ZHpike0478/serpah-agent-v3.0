@@ -180,7 +180,7 @@ pub fn assistant_tool_message(move calls: Vec<ToolCall>) -> Message {
     Message {
         role: "assistant",
         content: .None,
-        tool_calls: .Some(calls.clone()),
+        tool_calls: .Some(calls),
         tool_call_id: .None,
     }
 }
@@ -189,7 +189,7 @@ pub fn assistant_tool_message(move calls: Vec<ToolCall>) -> Message {
 pub fn tool_result_message(move call_id: str, move result: str) -> Message {
     Message {
         role: "tool",
-        content: .Some(result.clone()),
+        content: .Some(result),
         tool_calls: .None,
         tool_call_id: .Some(call_id),
     }

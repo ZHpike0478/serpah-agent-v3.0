@@ -72,25 +72,25 @@ pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.F
         return list_dir(arguments)
     }
     if name == "run_command" {
-        return run_command(arguments, ctx.clone())
+        return run_command(arguments, ctx)
     }
     if name == "remember" {
-        return remember(arguments, ctx.clone())
+        return remember(arguments, ctx)
     }
     if name == "recall" {
-        return recall(arguments, ctx.cfg.mem_path.clone())
+        return recall(arguments, ctx.cfg.mem_path)
     }
     if name == "write_skill" {
-        return write_skill(arguments, ctx.clone())
+        return write_skill(arguments, ctx)
     }
     if name == "spawn_agent" {
-        return spawn_agent(arguments, ctx.clone())
+        return spawn_agent(arguments, ctx)
     }
     if name == "list_skills" {
-        return list_skills(ctx.clone())
+        return list_skills(ctx)
     }
     if name == "read_skill" {
-        return read_skill(arguments, ctx.clone())
+        return read_skill(arguments, ctx)
     }
     Outcome { text: "unknown tool: ${name}", ok: false }
 }
@@ -106,7 +106,7 @@ fn read_file(arguments: str) -> Outcome needs { std.sys.Fs } {
     }
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => return Outcome { text: "read_file could not read ${path}", ok: false },
-        _ => return Outcome { text: "read_file could not read ${path}", ok: false },
+        std.Malformed { .. } => return Outcome { text: "read_file could not read ${path}", ok: false },
     }
     Outcome { text: text, ok: true }
 }
@@ -137,7 +137,7 @@ fn write_skill(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
     if ctx.cfg.skill_roots.len() == 0 {
         return Outcome { text: "write_skill: this agent has no skills directory, so there is nowhere to put a skill", ok: false }
     }
-    if agent.skills.safe_name(name.clone()).len() == 0 {
+    if agent.skills.safe_name(name).len() == 0 {
         return Outcome { text: "write_skill: the name ${name} is not usable as a skill name", ok: false }
     }
     let skill = agent.skills.NewSkill {
@@ -151,7 +151,7 @@ fn write_skill(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
     }
     // Switch it on, so it is in force from the next turn. A skill that
     // nobody turns on is a note in a file.
-    let _ = try { agent.config.enable_skill(ctx.cfg.config_db.clone(), name.clone())? } catch { e => 0u64 }
+    let _ = try { agent.config.enable_skill(ctx.cfg.config_db, name)? } catch { e => 0u64 }
     Outcome {
         text: "wrote the skill ${name} to ${path}. It is in force from the next turn.",
         ok: true,
@@ -176,12 +176,14 @@ fn spawn_agent(arguments: str, ctx: Context) -> Outcome needs { http.Client, std
         .Some(t) => t,
         .None => return Outcome { text: "spawn_agent: the task argument is required", ok: false },
     }
-    if std.text.trim(task.clone()).len() == 0 {
+    if std.text.trim(task).len() == 0 {
         return Outcome { text: "spawn_agent: the task argument is empty", ok: false }
     }
-    let cfg = agent.agents.sub_agent_config(ctx.cfg.clone(), role.clone(), task.clone())
-    let turn = try { agent.runner.run(cfg, task, ctx.now.clone(), Vec.new())? } catch {
+    let cfg = agent.agents.sub_agent_config(ctx.cfg, role.clone(), task.clone())
+    let turn = try { agent.runner.run(cfg, task, ctx.now, Vec.new())? } catch {
         http.ClientError.Request { .. } | http.ClientError.Response { .. } => return Outcome { text: "spawn_agent could not reach the model", ok: false },
+        std.json.Bad { .. } => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
+        std.NotFound { .. } => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
         e => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
     }
     Outcome { text: turn.text, ok: true }
@@ -194,8 +196,8 @@ fn spawn_agent(arguments: str, ctx: Context) -> Outcome needs { http.Client, std
 /// shape, so one reader serves them all.
 fn list_skills(ctx: Context) -> Outcome needs { std.sys.Fs } {
     let lines: Vec<str> = Vec.new()
-    for found in agent.skills.all(ctx.cfg.skill_roots.clone()) {
-        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
+    for found in agent.skills.all(ctx.cfg.skill_roots) {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
             .Some(sk) => sk,
             .None => continue,
         }
@@ -229,8 +231,8 @@ fn read_skill(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
         .Some(s) => s,
         .None => return Outcome { text: "read_skill: the skill argument is required", ok: false },
     }
-    for found in agent.skills.all(ctx.cfg.skill_roots.clone()) {
-        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
+    for found in agent.skills.all(ctx.cfg.skill_roots) {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
             .Some(sk) => sk,
             .None => continue,
         }
@@ -240,7 +242,7 @@ fn read_skill(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
         let out = std.text.Builder.new()
         out.push_str("# ${skill.name}  (from ${found.root})\n\n")
         out.push_str(skill.body)
-        let files = agent.skills.supporting_files(found.path.clone())
+        let files = agent.skills.supporting_files(found.path)
         if files.len() > 0 {
             out.push_str("\n\nFiles beside this skill, which you can read with read_file:\n")
             for f in files {
@@ -287,7 +289,7 @@ fn write_file(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
     // the library.
     let artifact_id = "file-${path}"
     let title = try { std.path.file_name(path)? } catch { std.NotFound { .. } => path.clone() }
-    let _ = try { agent.artifacts.record(ctx.cfg.artifact_db.clone(), agent.artifacts.NewArtifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), now: ctx.now.clone() })? } catch { e => agent.artifacts.Artifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), created_at: ctx.now.clone(), versions: 0 } }
+    let _ = try { agent.artifacts.record(ctx.cfg.artifact_db, agent.artifacts.NewArtifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), now: ctx.now.clone() })? } catch { e => agent.artifacts.Artifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), created_at: ctx.now.clone(), versions: 0 } }
     Outcome { text: "wrote ${path}", ok: true }
 }
 
@@ -331,12 +333,12 @@ fn run_command(arguments: str, ctx: Context) -> Outcome needs { std.sys.Process,
     // an argument it did not.
     let dir = std.path.parent(ctx.cfg.mem_path) ?? "."
     let path_line = "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n"
-    let stamp = std.text.replace(ctx.now.clone(), ":", "-")
+    let stamp = std.text.replace(ctx.now, ":", "-")
     let temp = "${dir}/blood-agent-cmd-${stamp}.cmd"
     try { std.sys.Fs.write_atomic(temp, std.bytes.of_str(
         "@echo off\r\n${path_line}${command}\r\n"
     ))? } catch { std.sys.IoError { .. } => return Outcome { text: "run_command could not write the command to a file", ok: false } }
-    let cmd = std.sys.Command.win_shell(ctx.cfg.shell.clone(), temp)
+    let cmd = std.sys.Command.win_shell(ctx.cfg.shell, temp)
     let out = try { std.sys.Process.run_status(cmd)? } catch {
         std.sys.IoError { .. } => {
             return Outcome { text: "run_command failed to start: ${command} (the command is in ${temp})", ok: false }
@@ -400,10 +402,7 @@ fn remember(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
         created_at: ctx.now.clone(),
         replaces: replaces,
     }
-    let id = try { agent.memory.remember(ctx.cfg.mem_path.clone(), fact)? } catch {
-        bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-            return Outcome { text: "remember failed to store the fact", ok: false }
-        },
+    let id = try { agent.memory.remember(ctx.cfg.mem_path, fact)? } catch {
         _ => return Outcome { text: "remember failed to store the fact", ok: false },
     }
     Outcome { text: "remembered (id ${id})", ok: true }
@@ -421,10 +420,9 @@ fn recall(arguments: str, mem_path: str) -> Outcome needs { std.sys.Fs } {
     // The recall is CONTEXT based: the query is the context, and the facts
     // that bear on it come with the facts they are related to.
     let facts = try { agent.memory.recall(mem_path, query, RECALL_LIMIT)? } catch {
-        bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
+        e => {
             return Outcome { text: "recall failed to read the memory", ok: false }
         },
-        _ => return Outcome { text: "recall failed to read the memory", ok: false },
     }
     if facts.len() == 0 {
         return Outcome { text: "no matching facts", ok: true }

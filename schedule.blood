@@ -154,7 +154,7 @@ pub fn next_run(s: Schedule, last_run_ns: i64, now_ns: i64) -> str needs { std.s
     // time of day.
     let local = std.time.local(std.time.Timestamp { ns: now_ns })?
     let today_text = std.time.format_civil(local, "%Y-%m-%d")
-    let today = std.time.parse_date(today_text.clone())?
+    let today = std.time.parse_date(today_text)?
     let today_at = "${today_text} ${pad2(s.hour)}:${pad2(s.minute)}:00"
     let today_ts = std.time.parse_rfc3339("${today_at}Z")?
     if s.kind == "daily" {

@@ -132,8 +132,8 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
 ///
 /// Used to compare two paths that ought to be the same.
 pub fn debug_system(cfg: Config) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.NotFound } {
-    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets.clone())
-    let memory = agent.memory.digest(cfg.mem_path.clone(), "", MEMORY_LIMIT)?
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
+    let memory = agent.memory.digest(cfg.mem_path, "", MEMORY_LIMIT)?
     system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory)
 }
 
@@ -152,13 +152,13 @@ pub fn run(cfg: Config, prompt: str, now: str, history: Vec<agent.model.Message>
     // The tools the model is offered are the tools that are ON. A tool that
     // is switched off is not offered, so the model cannot call it and cannot
     // be told off for calling it.
-    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets.clone())
-    let specs = agent.toolsets.specs_for(sets.clone())?
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
+    let specs = agent.toolsets.specs_for(sets)?
     // The memory the agent is told is the memory that BEARS ON THE
     // QUESTION. The question is the context: what it is being asked about
     // decides what it is reminded of, and the rest of the memory stays
     // out of the prompt.
-    let memory = agent.memory.digest(cfg.mem_path.clone(), prompt.clone(), MEMORY_LIMIT)?
+    let memory = agent.memory.digest(cfg.mem_path, prompt, MEMORY_LIMIT)?
     let system = system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory)
 
     let messages: Vec<agent.model.Message> = []
@@ -200,11 +200,10 @@ pub fn drive(
     let mut_rounds = rounds
     let mut_prompt_tokens = prompt_tokens
     let mut_completion_tokens = completion_tokens
-    let answer = ""
 
     while mut_rounds < MAX_ROUNDS {
         mut_rounds += 1
-        let resp = agent.model.chat(ep, mut_messages.clone(), specs.clone())?
+        let resp = agent.model.chat(ep, mut_messages, specs)?
         match resp.usage {
             .Some(u) => {
                 match u.prompt_tokens {
@@ -218,10 +217,10 @@ pub fn drive(
             },
             .None => (),
         }
-        let calls = agent.model.calls_of(resp.clone())
+        let calls = agent.model.calls_of(resp)
         if calls.len() == 0 {
             return Turn {
-                text: agent.shape.apply(agent.model.text_of(resp.clone()), agent.shape.parse(cfg.shape.clone())),
+                text: agent.shape.apply(agent.model.text_of(resp), agent.shape.parse(cfg.shape)),
                 steps: mut_steps,
                 rounds: mut_rounds,
                 prompt_tokens: mut_prompt_tokens,
@@ -234,7 +233,7 @@ pub fn drive(
         mut_messages.push(agent.model.assistant_tool_message(calls.clone()))
         for call in calls {
             let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
-            let decision = agent.approvals.decide(cfg.approvals_mode.clone(), call.function.name.clone(), call.function.arguments.clone())
+            let decision = agent.approvals.decide(cfg.approvals_mode, call.function.name, call.function.arguments)
             if decision.action == "deny" {
                 // A hardline is not a question. The model is told plainly, so
                 // it can do something else instead.
@@ -247,7 +246,7 @@ pub fn drive(
                 // The turn stops here. The conversation is written down with
                 // the request, so it can be resumed.
                 let saved = std.json.encode(mut_messages.clone())
-                let id = agent.approvals.create(cfg.approval_db.clone(), agent.approvals.NewPending {
+                let id = agent.approvals.create(cfg.approval_db, agent.approvals.NewPending {
                     session_id: cfg.session_id.clone(),
                     tool: call.function.name.clone(),
                     arguments: call.function.arguments.clone(),
@@ -267,7 +266,7 @@ pub fn drive(
                     pending_tool: call.function.name.clone(),
                 }
             }
-            let outcome = agent.exec.run(call.function.name.clone(), call.function.arguments.clone(), ctx)
+            let outcome = agent.exec.run(call.function.name, call.function.arguments, ctx)
             let step = std.text.Builder.new()
             step.push_str(call.function.name)
             step.push_str(": ")
@@ -294,20 +293,20 @@ pub fn drive(
 /// The tool runs (or does not), its result goes back to the model, and the
 /// agent carries on from where it stopped.
 pub fn resume(cfg: Config, pending_id: u64, approved: bool, now: str) -> Turn needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.json.Bad, bsqlite.Error, std.NotFound } {
-    let pending = match try { agent.approvals.get(cfg.approval_db.clone(), pending_id)? } catch { e => fail std.NotFound {} } {
+    let pending = match try { agent.approvals.get(cfg.approval_db, pending_id)? } catch { e => fail std.NotFound {} } {
         .Some(p) => p,
         .None => fail std.NotFound {},
     }
     let messages: Vec<agent.model.Message> = try { std.json.decode(pending.messages.clone())? } catch { std.json.Bad { .. } => fail std.NotFound {} }
-    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets.clone())
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
     let specs = agent.toolsets.specs_for(sets)?
 
     let result = if approved {
         let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
-        let outcome = agent.exec.run(pending.tool.clone(), pending.arguments.clone(), ctx)
+        let outcome = agent.exec.run(pending.tool, pending.arguments, ctx)
         outcome.text
     } else {
-        "not approved by the user".clone()
+        "not approved by the user"
     }
     let step = "${pending.tool}: ${result}"
     let steps: Vec<str> = Vec.new()

@@ -96,14 +96,14 @@ pub fn create(path: str, spec: NewJob) -> Job needs { std.sys.Fs } fails { bsqli
     db.exec(SCHEMA)?
     db.exec(RUN_SCHEMA)?
     let params = [
-        bsqlite.OwnedVal.text(spec.id.clone()),
-        bsqlite.OwnedVal.text(spec.name.clone()),
-        bsqlite.OwnedVal.text(spec.prompt.clone()),
-        bsqlite.OwnedVal.text(spec.script.clone()),
-        bsqlite.OwnedVal.text(spec.schedule.clone()),
+        bsqlite.OwnedVal.text(spec.id),
+        bsqlite.OwnedVal.text(spec.name),
+        bsqlite.OwnedVal.text(spec.prompt),
+        bsqlite.OwnedVal.text(spec.script),
+        bsqlite.OwnedVal.text(spec.schedule),
         bsqlite.OwnedVal.Int(if spec.enabled { 1 } else { 0 }),
-        bsqlite.OwnedVal.text(spec.model.clone()),
-        bsqlite.OwnedVal.text(spec.deliver.clone()),
+        bsqlite.OwnedVal.text(spec.model),
+        bsqlite.OwnedVal.text(spec.deliver),
         bsqlite.OwnedVal.text(""),
         bsqlite.OwnedVal.text(""),
         bsqlite.OwnedVal.text(""),
@@ -118,7 +118,7 @@ pub fn create(path: str, spec: NewJob) -> Job needs { std.sys.Fs } fails { bsqli
     // second time while the first is open locks it against itself.
     let rows = db.query_params(
         "SELECT id, name, prompt, script, schedule, enabled, model, deliver, last_run_at, next_run_at, last_status, last_error, failure_streak FROM jobs WHERE id = ?",
-        [bsqlite.OwnedVal.text(spec.id.clone())],
+        [bsqlite.OwnedVal.text(spec.id)],
     )?
     if rows.len() == 0 {
         fail std.NotFound {}
@@ -148,7 +148,7 @@ pub fn get(path: str, id: str) -> Option<Job> needs { std.sys.Fs } fails { bsqli
     db.exec(RUN_SCHEMA)?
     let rows = db.query_params(
         "SELECT id, name, prompt, script, schedule, enabled, model, deliver, last_run_at, next_run_at, last_status, last_error, failure_streak FROM jobs WHERE id = ?",
-        [bsqlite.OwnedVal.text(id.clone())],
+        [bsqlite.OwnedVal.text(id)],
     )?
     if rows.len() == 0 {
         return .None
@@ -198,17 +198,17 @@ pub fn record_run(path: str, rec: RunRecord) -> u64 needs { std.sys.Fs } fails {
     db.exec(RUN_SCHEMA)?
     let job_id = rec.job_id.clone()
     let params = [
-        bsqlite.OwnedVal.text(job_id.clone()),
-        bsqlite.OwnedVal.text(rec.started_at.clone()),
-        bsqlite.OwnedVal.text(rec.finished_at.clone()),
-        bsqlite.OwnedVal.text(rec.status.clone()),
-        bsqlite.OwnedVal.text(rec.output.clone()),
-        bsqlite.OwnedVal.text(rec.error.clone()),
+        bsqlite.OwnedVal.text(job_id),
+        bsqlite.OwnedVal.text(rec.started_at),
+        bsqlite.OwnedVal.text(rec.finished_at),
+        bsqlite.OwnedVal.text(rec.status),
+        bsqlite.OwnedVal.text(rec.output),
+        bsqlite.OwnedVal.text(rec.error),
     ]
     db.exec_params("INSERT INTO runs (job_id, started_at, finished_at, status, output, error) VALUES (?, ?, ?, ?, ?, ?)", params)?
     // The streak is read through THIS handle: opening the same database a
     // second time while the first is open can lock it against itself.
-    let streak_rows = db.query_params("SELECT failure_streak FROM jobs WHERE id = ?", [bsqlite.OwnedVal.text(job_id.clone())])?
+    let streak_rows = db.query_params("SELECT failure_streak FROM jobs WHERE id = ?", [bsqlite.OwnedVal.text(job_id)])?
     let previous = streak_of_rows(streak_rows)
     let streak = if rec.status == "ok" {
         0
@@ -218,9 +218,9 @@ pub fn record_run(path: str, rec: RunRecord) -> u64 needs { std.sys.Fs } fails {
     db.exec_params(
         "UPDATE jobs SET last_run_at = ?, last_status = ?, last_error = ?, failure_streak = ? WHERE id = ?",
         [
-            bsqlite.OwnedVal.text(rec.started_at.clone()),
-            bsqlite.OwnedVal.text(rec.status.clone()),
-            bsqlite.OwnedVal.text(rec.error.clone()),
+            bsqlite.OwnedVal.text(rec.started_at),
+            bsqlite.OwnedVal.text(rec.status),
+            bsqlite.OwnedVal.text(rec.error),
             bsqlite.OwnedVal.Int(streak.to_i64()),
             bsqlite.OwnedVal.text(job_id),
         ],
@@ -275,7 +275,7 @@ pub fn remove(path: str, id: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Er
     defer { bsqlite.Database.close(move db) }
     db.exec(SCHEMA)?
     db.exec(RUN_SCHEMA)?
-    db.exec_params("DELETE FROM runs WHERE job_id = ?", [bsqlite.OwnedVal.text(id.clone())])?
+    db.exec_params("DELETE FROM runs WHERE job_id = ?", [bsqlite.OwnedVal.text(id)])?
     db.exec_params("DELETE FROM jobs WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
     db.total_changes().to_u64()
 }

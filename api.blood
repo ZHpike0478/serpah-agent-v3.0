@@ -518,7 +518,7 @@ priv fn snapshot(state: std.sync.Shared<std.sync.Mutex<State>>) -> State {
             approval_db: st.approval_db.clone(),
             improve_db: st.improve_db.clone(),
             session_id: st.session_id.clone(),
-            is_windows: st.is_windows.clone(),
+            is_windows: st.is_windows,
         }
     })
 }
@@ -527,7 +527,7 @@ priv fn snapshot(state: std.sync.Shared<std.sync.Mutex<State>>) -> State {
 priv fn tool_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<ToolView> {
     let out: Vec<ToolView> = Vec.new()
     let s = snapshot(state)
-    let allowed = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), s.toolsets.clone()))
+    let allowed = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), s.toolsets))
     let list = try { agent.tools.catalogue()? } catch { std.json.Bad { .. } => return out }
     for t in list {
         out.push(ToolView {
@@ -656,8 +656,8 @@ priv fn cron_view(j: agent.cron.Job) -> CronJobView {
 priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillView> needs { std.sys.Fs } {
     let out: Vec<SkillView> = Vec.new()
     let s = snapshot(state)
-    for found in agent.skills.all(s.skill_roots.clone()) {
-        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
+    for found in agent.skills.all(s.skill_roots) {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
             .Some(sk) => sk,
             .None => continue,
         }
@@ -681,7 +681,7 @@ priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillV
 pub fn skill_list(roots: Vec<agent.skills.Root>, names: Vec<str>) -> Vec<agent.skills.Skill> needs { std.sys.Fs } {
     let skills: Vec<agent.skills.Skill> = Vec.new()
     for found in agent.skills.all(roots) {
-        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
             .Some(sk) => sk,
             .None => continue,
         }
@@ -702,7 +702,7 @@ pub fn skill_list(roots: Vec<agent.skills.Root>, names: Vec<str>) -> Vec<agent.s
 /// The instructions the enabled skills give the agent.
 pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str needs { std.sys.Fs } {
     let s = snapshot(state)
-    agent.skills.instructions(skill_list(s.skill_roots.clone(), s.skills.clone()))
+    agent.skills.instructions(skill_list(s.skill_roots, s.skills))
 }
 
 /// The layer that answers the API.
@@ -722,7 +722,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         if s.voice_url.len() == 0 {
             fail AgentError { detail: "no speech-to-text engine is configured" }
         }
-        try { agent.voice.transcribe(s.voice_url.clone(), body)? } catch {
+        try { agent.voice.transcribe(s.voice_url, body)? } catch {
             http.ClientError.Request { .. } => fail AgentError { detail: "the speech-to-text engine could not be reached" },
             http.ClientError.Response { .. } => fail AgentError { detail: "the speech-to-text engine did not accept the recording" },
             std.json.Bad { .. } => fail AgentError { detail: "the speech-to-text engine answered with something unreadable" },
@@ -735,7 +735,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         let s = snapshot(state)
         let sessions = session_views(state).len()
         let facts = fact_views(state).len()
-        let unread = try { agent.inbox.unread_count(s.inbox_db.clone())? } catch { e => 0 }
+        let unread = try { agent.inbox.unread_count(s.inbox_db)? } catch { e => 0 }
         StatusView {
             agent: s.name,
             model: s.model,
@@ -763,9 +763,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         let now = std.time.format_rfc3339(std.sys.Clock.wall())
         let id = now.replace(":", "").replace("-", "")
         let created = try { agent.sessions.create(s.session_db, agent.sessions.NewSession { id: id, title: title, now: now })? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not create the session" }
-            },
             _ => fail AgentError { detail: "could not create the session" },
         }
         SessionView {
@@ -777,8 +774,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
     }
 
     fn get_session(id: str) -> SessionView fails { std.NotFound } {
-        let s = snapshot(state)
-        let found = match find_session(state, id.clone()) {
+        let found = match find_session(state, id) {
             .Some(f) => f,
             .None => fail std.NotFound {},
         }
@@ -796,22 +792,16 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
 
     fn chat(id: str, body: ChatRequest) -> TurnView fails { std.NotFound, AgentError } {
         let s = snapshot(state)
-        if find_session(state, id.clone()) is .None {
+        if find_session(state, id) is .None {
             fail std.NotFound {}
         }
         let now = std.time.format_rfc3339(std.sys.Clock.wall())
         // The history is read BEFORE this message is recorded, so the model
         // is not shown the same message twice.
-        let history = try { agent.sessions.history(s.session_db, id.clone(), HISTORY_LIMIT)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not read the conversation" }
-            },
+        let history = try { agent.sessions.history(s.session_db, id, HISTORY_LIMIT)? } catch {
             _ => fail AgentError { detail: "could not read the conversation" },
         }
         try { agent.sessions.append(s.session_db, agent.sessions.NewMessage { session_id: id.clone(), role: "user", content: body.message.clone(), now: now.clone() })? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not record the message" }
-            },
             _ => fail AgentError { detail: "could not record the message" },
         }
         let cfg = agent.runner.Config {
@@ -833,11 +823,11 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             mem_source: "",
             config_db: s.config_db.clone(),
             skill_roots: s.skill_roots.clone(),
-            is_windows: s.is_windows.clone(),
+            is_windows: s.is_windows,
             approvals_mode: s.approvals_mode.clone(),
             approval_db: s.approval_db.clone(),
         }
-        let turn = try { agent.runner.run(cfg, body.message, now.clone(), history)? } catch {
+        let turn = try { agent.runner.run(cfg, body.message, now, history)? } catch {
             http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
                 fail AgentError { detail: "the model could not be reached" }
             },
@@ -848,9 +838,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         // is recorded as one. The conversation is in the approval.
         if turn.pending_approval is .None {
             try { agent.sessions.append(s.session_db, agent.sessions.NewMessage { session_id: id.clone(), role: "assistant", content: turn.text.clone(), now: now })? } catch {
-                bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                    fail AgentError { detail: "could not record the answer" }
-                },
                 _ => fail AgentError { detail: "could not record the answer" },
             }
         }
@@ -882,10 +869,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             created_at: now.clone(),
             replaces: body.replaces,
         }
-        let id = try { agent.memory.remember(s.mem_db.clone(), fact)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not store the fact" }
-            },
+        let id = try { agent.memory.remember(s.mem_db, fact)? } catch {
             _ => fail AgentError { detail: "could not store the fact" },
         }
         FactView {
@@ -902,9 +886,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         let s = snapshot(state)
         let parsed = std.num.parse_u64(id) ?? 0
         let n = try { agent.memory.forget(s.mem_db, parsed)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not forget the fact" }
-            },
             _ => fail AgentError { detail: "could not forget the fact" },
         }
         ResultView { result: "forgot ${n} fact(s)" }
@@ -929,9 +910,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             approvals_mode: body.approvals_mode.clone(),
         }
         try { agent.config.save(s.config_db, settings)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not save the settings" }
-            },
             _ => fail AgentError { detail: "could not save the settings" },
         }
         // The saved settings are what the agent uses from now on.
@@ -967,13 +945,10 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         }
         settings.toolsets = names
         try { agent.config.save(s.config_db, settings)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not save the toolset" }
-            },
             _ => fail AgentError { detail: "could not save the toolset" },
         }
         std.sync.Shared.with_mutex(state, { st => st.toolsets = settings.toolsets.clone() })
-        let sets = agent.toolsets.apply(agent.toolsets.catalogue(), settings.toolsets.clone())
+        let sets = agent.toolsets.apply(agent.toolsets.catalogue(), settings.toolsets)
         let views = toolset_views(sets)
         for v in views {
             if v.name == name {
@@ -1001,9 +976,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         }
         settings.skills = names
         try { agent.config.save(s.config_db, settings)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not save the skill" }
-            },
             _ => fail AgentError { detail: "could not save the skill" },
         }
         std.sync.Shared.with_mutex(state, { st => st.skills = settings.skills.clone() })
@@ -1030,7 +1002,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         let s = snapshot(state)
         // A schedule that cannot be read is refused here, not at fire time:
         // the person setting the job is the one who can fix it.
-        if (try { agent.schedule.parse(body.schedule.clone())? } catch { e => .None }) is .None {
+        if (try { agent.schedule.parse(body.schedule)? } catch { e => .None }) is .None {
             fail AgentError { detail: "the schedule could not be read" }
         }
         let prompt = match body.prompt {
@@ -1065,9 +1037,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
             model: model,
             deliver: deliver,
         })? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not create the job" }
-            },
             _ => fail AgentError { detail: "could not create the job" },
         }
         cron_view(created)
@@ -1084,10 +1053,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
 
     fn toggle_cron_job(id: str, body: ToggleRequest) -> CronJobView fails { std.NotFound, AgentError } {
         let s = snapshot(state)
-        try { agent.cron.set_enabled(s.cron_db, id.clone(), body.enabled)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not change the job" }
-            },
+        try { agent.cron.set_enabled(s.cron_db, id, body.enabled)? } catch {
             _ => fail AgentError { detail: "could not change the job" },
         }
         let job = try { agent.cron.get(s.cron_db, id)? } catch { e => fail std.NotFound {} }
@@ -1100,9 +1066,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
     fn delete_cron_job(id: str) -> ResultView fails { std.NotFound, AgentError } {
         let s = snapshot(state)
         let n = try { agent.cron.remove(s.cron_db, id)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not remove the job" }
-            },
             _ => fail AgentError { detail: "could not remove the job" },
         }
         ResultView { result: "removed ${n} row(s)" }
@@ -1184,9 +1147,6 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
         let s = snapshot(state)
         let parsed = std.num.parse_u64(id) ?? 0
         try { agent.inbox.mark_read(s.inbox_db, parsed)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "could not mark the item as read" }
-            },
             _ => fail AgentError { detail: "could not mark the item as read" },
         }
         ResultView { result: "read" }
@@ -1238,10 +1198,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
     fn rollback_soul() -> SoulChangeView fails { AgentError } {
         let s = snapshot(state)
         let now = std.time.format_rfc3339(std.sys.Clock.wall())
-        let (undone, restored) = try { agent.config.rollback_soul(s.config_db.clone(), now)? } catch {
-            bsqlite.Error.Io | bsqlite.Error.Corrupt | bsqlite.Error.Usage => {
-                fail AgentError { detail: "the previous instructions could not be restored" }
-            },
+        let (undone, restored) = try { agent.config.rollback_soul(s.config_db, now)? } catch {
             _ => fail AgentError { detail: "the previous instructions could not be restored" },
         }
         if !undone {
@@ -1284,7 +1241,7 @@ priv fn decide_approval(state: std.sync.Shared<std.sync.Mutex<State>>, id: str, 
     let parsed = std.num.parse_u64(id) ?? 0
     // The approval knows which conversation it belongs to, which is not
     // necessarily the one that is running now.
-    let pending = match try { agent.approvals.get(s.approval_db.clone(), parsed)? } catch { e => fail std.NotFound {} } {
+    let pending = match try { agent.approvals.get(s.approval_db, parsed)? } catch { e => fail std.NotFound {} } {
         .Some(p) => p,
         .None => fail std.NotFound {},
     }

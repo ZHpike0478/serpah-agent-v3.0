@@ -53,11 +53,11 @@ pub fn deliver(path: str, d: Delivery) -> u64 needs { std.sys.Fs } fails { bsqli
     db.exec_params(
         "INSERT INTO inbox (job_id, job_name, session_id, preview, delivered_at, unread) VALUES (?, ?, ?, ?, ?, ?)",
         [
-            bsqlite.OwnedVal.text(d.job_id.clone()),
-            bsqlite.OwnedVal.text(d.job_name.clone()),
-            bsqlite.OwnedVal.text(d.session_id.clone()),
-            bsqlite.OwnedVal.text(d.preview.clone()),
-            bsqlite.OwnedVal.text(d.now.clone()),
+            bsqlite.OwnedVal.text(d.job_id),
+            bsqlite.OwnedVal.text(d.job_name),
+            bsqlite.OwnedVal.text(d.session_id),
+            bsqlite.OwnedVal.text(d.preview),
+            bsqlite.OwnedVal.text(d.now),
             bsqlite.OwnedVal.Int(1),
         ],
     )?
