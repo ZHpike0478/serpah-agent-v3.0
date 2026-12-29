@@ -205,6 +205,66 @@ so a rollback can be undone too.
 `GET /api/soul` shows the history; `POST /api/soul/rollback` undoes the
 last change.
 
+## The memory
+
+A fact is not just a string. It carries the structure around it:
+
+| field | what it is |
+|---|---|
+| `text` | the fact itself |
+| `about` | the thing it is about — a project, a person, a file, a concept |
+| `kind` | what sort of thing it is — a fact, a preference, a rule, a person |
+| `context` | the topic it belongs to — a project, a task, a place |
+| `session_id` | the conversation it was learned in |
+
+The agent supplies that structure when it remembers something, because the
+agent is the one that knows what it is remembering and why.
+
+**The relations follow from it.** Two facts about the same thing are
+joined (`same_subject`), and a fact can be declared as replacing an older
+one (`supersedes`) — the one relation that cannot be guessed, because only
+the agent knows that the codeword changed from LIME to BLUE. A fact that
+has been replaced is kept as history, but it does not come back as an
+answer.
+
+**The recall is context based.** The question *is* the context. A fact
+scores higher when the question names what it is about, when it shares the
+question's topic, and when it says something the question uses; the facts
+linked to a good match come with it, in either direction.
+
+**And the digest follows the question too.** What the agent is told at the
+start of a turn depends on what it is being asked about, so the memory
+that bears on the question is in the prompt and the rest stays out. A
+memory that puts everything in every prompt is a memory that fills the
+context with noise.
+
+Live, on one machine:
+
+```
+$ blood-agent ask "Remember this: the deploy key for the staging box lives in C:/keys/staging.
+                    The subject is the staging deploy key and the topic is deployments."
+> remember: remembered (id 1)
+
+$ blood-agent ask "What do you know about deployments on this machine?"
+--- memory ---
+What I remember:
+- [deployments] the deploy key for the staging box lives in C:/keys/staging (about staging deploy key)
+```
+
+The question never named the fact — the *topic* did. And after the agent
+learned the key had moved, the old location stopped coming back:
+
+```
+$ blood-agent ask "Where is the staging deploy key?"
+--- memory ---
+What I remember:
+- [deployments] the staging deploy key is rotated every 90 days (about staging deploy key)
+- [deployments] the staging deploy key has moved to C:/keys/staging-2026, so the old location is wrong (about staging deploy key)
+
+$ blood-agent ask "Where is the staging deploy key? Give just the path."
+C:/keys/staging-2026
+```
+
 ## The self-improvement loop
 
 The agent can measure itself and change its own instructions.
@@ -394,7 +454,7 @@ teaches the model to believe it.
 | the agent's environment | told it it is in cmd.exe, so it stops reaching for `grep` |
 | the agent scored by another suite | 5/5 on the harness's smoke suite, and 2 of 5 failing on its negative one |
 
-`blood test` 142/142, `blood lint` clean on this package's own code.
+`blood test` 152/152, `blood lint` clean on this package's own code.
 
 ## Notes on Blood
 
