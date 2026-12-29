@@ -1,0 +1,52 @@
+{
+  "sources": [
+    {
+      "name": "coding_brain",
+      "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Coding_Brain",
+      "writable": false
+    },
+    {
+      "name": "legal_brain",
+      "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Legal_Brain",
+      "writable": false
+    },
+    {
+      "name": "hacking_brain",
+      "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Hacking Brain",
+      "writable": false
+    },
+    {
+      "name": "finance_brain",
+      "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Finance_Brain",
+      "writable": false
+    },
+    {
+      "name": "stock_market_brain",
+      "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Stock_Market_Brain",
+      "writable": false
+    },
+    {
+      "name": "business_brain",
+      "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Smalland_Medium_Business_Brain",
+      "writable": false
+    },
+    {
+      "name": "obsidian",
+      "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Obsidian Vault",
+      "writable": false
+    },
+    {
+      "name": "gbrain",
+      "kind": "gbrain",
+      "address": "C:/Users/steph/.bun/bin/gbrain.exe",
+      "writable": false
+    }
+  ]
+}

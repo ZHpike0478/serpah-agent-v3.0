@@ -40,6 +40,8 @@ pub struct Config {
     pub artifact_db: str
     /// The conversation the turn belongs to.
     pub session_id: str
+    /// The other places the agent can find memories.
+    pub sources: Vec<agent.sources.Source>
     /// The shape the answer must be in: "number", "line", or "".
     ///
     /// The model is good at answering and only sometimes good at stopping
@@ -89,6 +91,16 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
     out.push_str(cfg.name)
     out.push_str(", an agent that works directly on this machine.\n")
     out.push_str("A caller can ask for the shape of the answer - a bare number, a single line - and the runner holds the answer to it. So when one is asked for, give exactly that and nothing around it.\n")
+    if cfg.sources.len() > 0 {
+        let names = std.text.Builder.new()
+        for source in cfg.sources.clone() {
+            if names.len() > 0 {
+                names.push_str(", ")
+            }
+            names.push_str(source.name)
+        }
+        out.push_str("You have memories of your own, and you can ask other places for memories too: ${names}. When the answer is likely to be somewhere other than in the conversation, ask the one that holds it.\n")
+    }
     out.push_str("You have these tools: ")
     let first = true
     for t in tool_names {

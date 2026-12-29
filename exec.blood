@@ -38,6 +38,10 @@ struct Args {
     task: Option<str>
     /// The name of a skill.
     skill: Option<str>
+    /// The name of a memory source.
+    source: Option<str>
+    /// What to ask a memory source.
+    question: Option<str>
 }
 
 /// Parse a tool call's arguments.
@@ -85,6 +89,9 @@ pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.F
     }
     if name == "spawn_agent" {
         return spawn_agent(arguments, ctx)
+    }
+    if name == "recall_from" {
+        return recall_from(arguments, ctx)
     }
     if name == "list_skills" {
         return list_skills(ctx)
@@ -187,6 +194,49 @@ fn spawn_agent(arguments: str, ctx: Context) -> Outcome needs { http.Client, std
         e => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
     }
     Outcome { text: turn.text, ok: true }
+}
+
+/// Ask another memory source a question.
+///
+/// The agent has memories of its own, and it can be connected to other
+/// places that hold memories: a directory of notes, a shared brain, an
+/// endpoint that answers questions. This asks one of them.
+fn recall_from(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "recall_from: the arguments were not valid JSON", ok: false },
+    }
+    let wanted = match args.source {
+        .Some(s) => s,
+        .None => return Outcome { text: "recall_from: the source argument is required", ok: false },
+    }
+    let question = match args.question {
+        .Some(q) => q,
+        .None => return Outcome { text: "recall_from: the question argument is required", ok: false },
+    }
+    let names: Vec<str> = Vec.new()
+    for source in ctx.cfg.sources.clone() {
+        names.push(source.name.clone())
+    }
+    for source in ctx.cfg.sources.clone() {
+        if source.name != wanted {
+            continue
+        }
+        let answer = agent.sources.query(source, question, ctx.cfg.shell.clone(), std.path.parent(ctx.cfg.mem_path) ?? ".")
+        if answer.note.len() > 0 {
+            return Outcome { text: answer.note, ok: false }
+        }
+        if answer.hits.len() == 0 {
+            return Outcome { text: "nothing in ${wanted} matched that", ok: true }
+        }
+        let out = std.text.Builder.new()
+        for hit in answer.hits {
+            out.push_str(hit.text)
+            out.push_str("\n")
+        }
+        return Outcome { text: out.to_str(), ok: true }
+    }
+    Outcome { text: "recall_from: there is no memory source called ${wanted}. The ones there are: ${names}", ok: false }
 }
 
 /// List the skills the agent can use.

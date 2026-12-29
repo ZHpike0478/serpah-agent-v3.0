@@ -117,6 +117,16 @@ pub fn catalogue() -> Vec<Tool> fails { std.json.Bad } {
     })
 
     out.push(Tool {
+        name: "recall_from",
+        description: "Ask another memory source a question. The agent has its own memory, and it can be connected to other places that hold memories - a directory of notes, a shared brain, an endpoint that answers questions. Use it when the answer is likely to be somewhere other than in the conversation.",
+        spec: agent.model.spec(
+            "recall_from",
+            "Ask another memory source a question. The agent has its own memory, and it can be connected to other places that hold memories - a directory of notes, a shared brain, an endpoint that answers questions. Use it when the answer is likely to be somewhere other than in the conversation.",
+            schema("{\"source\":{\"type\":\"string\",\"description\":\"the name of the memory source\"},\"question\":{\"type\":\"string\",\"description\":\"what to ask\"}}", "[\"source\",\"question\"]"),
+        )?,
+    })
+
+    out.push(Tool {
         name: "list_skills",
         description: "List the skills that are available: the agent's own, plus Claude's, OpenClaw's, and the shared ones the coding agents use. Each is listed with where it came from and what it is for.",
         spec: agent.model.spec(

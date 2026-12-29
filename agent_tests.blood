@@ -24,9 +24,9 @@ test "a tool spec names its arguments" {
     assert spec.function.description == "echo a value"
 }
 
-test "the catalogue has the six tools" {
+test "the catalogue has the seven tools" {
     let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
-    assert names.len() == 6
+    assert names.len() == 7
     assert names.contains("read_file")
     assert names.contains("write_file")
     assert names.contains("list_dir")
@@ -68,6 +68,7 @@ priv fn test_config() -> agent.runner.Config {
         skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
         mem_source: "",
         shape: "",
+        sources: [],
     }
 }
 
@@ -216,6 +217,7 @@ test "the system prompt names the agent and its tools" {
             session_id: "s1",
             mem_source: "",
             shape: "",
+            sources: [],
             config_db: "agent_test_config.sqlite",
             skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
             is_windows: false,
@@ -247,6 +249,7 @@ test "the system prompt carries what the agent remembers" {
             session_id: "s1",
             mem_source: "",
             shape: "",
+            sources: [],
             config_db: "agent_test_config.sqlite",
             skill_roots: [agent.skills.Root { name: "test", dir: "agent_test_skills" }],
             is_windows: false,
@@ -300,7 +303,7 @@ test "the API answers a status request" {
         let api = agent.api.Agent.Client { base: "http://local" }
         let status = api.status()?
         assert status.agent == "Blood"
-        assert status.tools.len() == 10
+        assert status.tools.len() == 11
     }
 }
 
@@ -308,7 +311,7 @@ test "the API lists the agent's tools" {
     provide { http.Client.Host, agent.api.AgentLayer(agent.api.shared_state(agent.api.default_state())), agent.api.Agent.App, http.Call.Loopback } {
         let api = agent.api.Agent.Client { base: "http://local" }
         let tools = api.tools()?
-        assert tools.len() == 10
+        assert tools.len() == 11
         assert tools[0].name == "read_file"
     }
 }

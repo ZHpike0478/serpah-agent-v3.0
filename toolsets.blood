@@ -40,7 +40,7 @@ pub fn catalogue() -> Vec<Toolset> {
         name: "memory",
         label: "Memory",
         description: "Remember facts and recall them later.",
-        tools: ["remember", "recall"],
+        tools: ["remember", "recall", "recall_from"],
         enabled: true,
     })
 

@@ -7,7 +7,7 @@ priv fn drop_file(path: str) needs { std.sys.Fs } {
 
 /// A skill the agent writes is a skill the agent can read.
 test "a written skill reads back with its name and description" {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let dir = "agent_test_skills"
         let _ = drop_file("${dir}/how-to-greet/SKILL.md")
         let skill = agent.skills.NewSkill {
@@ -36,7 +36,7 @@ test "a skill name that could escape is refused" {
     assert agent.skills.safe_name("../escape") == ""
     assert agent.skills.safe_name("a/b") == ""
     assert agent.skills.safe_name("") == ""
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let dir = "agent_test_skills2"
         let skill = agent.skills.NewSkill {
             name: "../escape",
@@ -49,7 +49,7 @@ test "a skill name that could escape is refused" {
 
 /// A description with a newline in it would end the front matter early.
 test "a description with a newline in it stays on one line" {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let dir = "agent_test_skills3"
         let skill = agent.skills.NewSkill {
             name: "two-lines",
@@ -76,7 +76,7 @@ test "a description with a newline in it stays on one line" {
 /// never saved would then look saved - and a saved base beats the
 /// environment, so it would quietly change where the agent talks to.
 test "switching a skill on writes only the skills key" {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let path = "agent_test_config8.sqlite"
         drop_file(path)
         agent.config.enable_skill(path, "one")?
@@ -95,7 +95,7 @@ test "switching a skill on writes only the skills key" {
 
 /// The skills come from every agent on this machine.
 test "skills are found in every root" {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let one = "agent_test_root_one"
         let two = "agent_test_root_two"
         let _ = std.sys.Fs.remove("${one}/first/SKILL.md") ?? ()
@@ -137,7 +137,7 @@ test "skills are found in every root" {
 
 /// The files beside a skill are part of the skill.
 test "the files beside a skill are listed" {
-    provide { std.sys.Host } {
+    provide { http.Client.Host } {
         let dir = "agent_test_skill_files"
         let _ = std.sys.Fs.remove("${dir}/with-files/SKILL.md") ?? ()
         let _ = std.sys.Fs.remove("${dir}/with-files/notes.md") ?? ()
@@ -209,6 +209,79 @@ test "a shape is read from its name" {
     assert agent.shape.parse("something else") is agent.shape.Shape.Any
 }
 
+/// A memory source is asked a question and answers.
+test "a markdown source finds the notes that match" {
+    provide { http.Client.Host } {
+        let dir = "agent_test_source_notes"
+        let _ = std.sys.Fs.remove("${dir}/about-ownership.md") ?? ()
+        let _ = std.sys.Fs.remove("${dir}/unrelated.md") ?? ()
+        let _ = try { std.sys.Fs.create_dir(dir)? } catch { std.sys.IoError { .. } => () }
+        let about = "---\nname: about-ownership\n---\n\n# Ownership and borrow\n\nA borrow is a loan.\n"
+        let other = "---\nname: unrelated\n---\n\n# Something else\n\nNothing to do with it.\n"
+        std.sys.write_text("${dir}/about-ownership.md", about)?
+        std.sys.write_text("${dir}/unrelated.md", other)?
+        let source = agent.sources.Source {
+            name: "notes",
+            kind: "markdown",
+            address: dir.clone(),
+            writable: false,
+        }
+        let answer = agent.sources.query(source, "ownership and borrow", "C:/Windows/system32/cmd.exe", ".")
+        assert answer.note.len() == 0
+        assert answer.hits.len() == 1
+        assert answer.hits[0].text == "Ownership and borrow"
+        let _ = std.sys.Fs.remove("${dir}/about-ownership.md") ?? ()
+        let _ = std.sys.Fs.remove("${dir}/unrelated.md") ?? ()
+    }
+}
+
+/// A source that is not there says so.
+test "a source of an unknown kind says so" {
+    provide { http.Client.Host } {
+        let source = agent.sources.Source {
+            name: "nowhere",
+            kind: "carrier-pigeon",
+            address: "",
+            writable: false,
+        }
+        let answer = agent.sources.query(source, "anything", "C:/Windows/system32/cmd.exe", ".")
+        assert answer.hits.len() == 0
+        assert answer.note.contains("carrier-pigeon")
+    }
+}
+
+/// The agent is told what it can ask.
+test "the system prompt names the memory sources" {
+    provide { http.Client.Host } {
+        let mem = "agent_test_source_memory.sqlite"
+        let _ = std.sys.Fs.remove(mem) ?? ()
+        let _ = agent.memory.init(mem)?
+        let cfg = agent.runner.Config {
+            base: "https://example.invalid/v1",
+            key: "",
+            model: "test-model",
+            mem_path: mem,
+            name: "Blood",
+            shell: "C:/Windows/system32/cmd.exe",
+            soul: "",
+            skills: "",
+            toolsets: ["files", "shell", "memory"],
+            artifact_db: "artifacts.sqlite",
+            session_id: "",
+            sources: [agent.sources.Source { name: "coding_brain", kind: "markdown", address: "notes", writable: false }],
+            shape: "",
+            mem_source: "",
+            config_db: "config.sqlite",
+            skill_roots: [],
+            is_windows: false,
+            approvals_mode: "off",
+            approval_db: "approvals.sqlite",
+        }
+        let prompt = agent.runner.debug_system(cfg)?
+        assert prompt.contains("coding_brain")
+    }
+}
+
 /// A sub-agent cannot run commands and cannot create further agents.
 test "a sub-agent has fewer tools than its parent" {
     let cfg = agent.runner.Config {
@@ -230,6 +303,7 @@ test "a sub-agent has fewer tools than its parent" {
         skill_roots: [agent.skills.Root { name: "test", dir: "skills" }],
         mem_source: "",
         shape: "",
+        sources: [],
     }
     let sub = agent.agents.sub_agent_config(cfg, "a reviewer", "read this file")
     assert sub.toolsets.len() == 2

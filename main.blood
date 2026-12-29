@@ -96,6 +96,17 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
         .None => "",
     }
     let roots = skill_roots(skills)
+    // The other places the agent can find memories, and where the
+    // speech-to-text engine is.
+    let sources_path = match std.sys.Env.var_non_empty("BLOOD_AGENT_SOURCES") {
+        .Some(p) => p,
+        .None => "sources.json",
+    }
+    let sources = load_sources(sources_path)
+    let voice_url = match std.sys.Env.var_non_empty("VOICESTUDIO_URL") {
+        .Some(v) => v,
+        .None => "http://127.0.0.1:3900",
+    }
     let state = agent.api.default_state()
     state.base = base
     state.key = key
@@ -109,6 +120,8 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
     state.improve_db = "${dir}/improve.sqlite"
     state.config_db = "${dir}/config.sqlite"
     state.skill_roots = roots
+    state.sources = sources
+    state.voice_url = voice_url
     state.shell = shell
     // The saved settings win over the defaults, so a change made through the
     // API survives a restart.
@@ -206,6 +219,22 @@ fn skill_roots(base: str) -> Vec<agent.skills.Root> needs { std.sys.Env } {
         out.push(agent.skills.Root { name: name, dir: dir })
     }
     out
+}
+
+/// The file the memory sources are written in.
+@derive(std.Json)
+struct SourcesFile {
+    sources: Vec<agent.sources.Source>
+}
+
+/// The memory sources, read from a file.
+///
+/// A file that is not there, or that does not parse, means no sources
+/// and nothing else: the agent still has its own memory.
+fn load_sources(path: str) -> Vec<agent.sources.Source> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return Vec.new()
+    let file = std.json.decode<SourcesFile>(text) ?? return Vec.new()
+    file.sources
 }
 
 /// The directory part of a path.
@@ -333,6 +362,7 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
             .Some(v) => v.clone(),
             .None => "",
         },
+        sources: state.sources.clone(),
         config_db: state.config_db.clone(),
         skill_roots: state.skill_roots.clone(),
         is_windows: false,
@@ -478,6 +508,7 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         // it, so the benchmark measures the agent and not a copy of it.
         mem_source: state.mem_db.clone(),
         shape: "",
+        sources: [],
         config_db: state.config_db.clone(),
         skill_roots: state.skill_roots.clone(),
         name: state.name.clone(),

@@ -28,6 +28,8 @@ pub struct State {
     pub skill_roots: Vec<agent.skills.Root>
     /// Where the speech-to-text engine is.
     pub voice_url: str
+    /// The other places the agent can find memories.
+    pub sources: Vec<agent.sources.Source>
     /// The toolsets that are on.
     pub toolsets: Vec<str>
     /// The skills that are on.
@@ -124,6 +126,14 @@ pub struct ChatRequest {
     /// where it was told to stop. Naming the shape is what makes the
     /// answer the shape - the runner holds it to it.
     pub shape: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QueryRequest {
+    /// Which source to ask.
+    pub source: str
+    /// What to ask it.
+    pub question: str
 }
 
 @derive(std.Json, Eq, Show)
@@ -383,6 +393,15 @@ service Agent {
     @http.body(body)
     fn transcribe_voice(body: agent.voice.Request) -> agent.voice.Transcript fails { AgentError }
 
+    /// The other places the agent can find memories.
+    @http.get(path: "/api/memory/sources")
+    fn memory_sources() -> Vec<agent.sources.Source>
+
+    /// Ask one of those places a question.
+    @http.post(path: "/api/memory/query")
+    @http.body(body)
+    fn memory_query(body: QueryRequest) -> agent.sources.Answer
+
     /// The skills the agent can use.
     @http.get(path: "/api/skills")
     fn list_skills() -> Vec<SkillView>
@@ -478,6 +497,7 @@ pub fn default_state() -> State {
         config_db: "data/config.sqlite",
         skill_roots: [],
         voice_url: "http://127.0.0.1:3900",
+        sources: [],
         toolsets: ["files", "shell", "memory", "skills", "extend"],
         skills: [],
         soul: "",
@@ -511,6 +531,7 @@ priv fn snapshot(state: std.sync.Shared<std.sync.Mutex<State>>) -> State {
             config_db: st.config_db.clone(),
             skill_roots: st.skill_roots.clone(),
             voice_url: st.voice_url.clone(),
+            sources: st.sources.clone(),
             toolsets: st.toolsets.clone(),
             skills: st.skills.clone(),
             soul: st.soul.clone(),
@@ -653,6 +674,23 @@ priv fn cron_view(j: agent.cron.Job) -> CronJobView {
 /// The skills come from the directory the agent was pointed at. A skill that
 /// is on is marked on; one that is off is still listed, because a person
 /// needs to see what they could turn on.
+/// The other places the agent can find memories.
+priv fn sources_view(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<agent.sources.Source> {
+    let s = snapshot(state)
+    s.sources
+}
+
+/// Ask one of those places a question.
+priv fn query_source(state: std.sync.Shared<std.sync.Mutex<State>>, body: QueryRequest) -> agent.sources.Answer needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let s = snapshot(state)
+    for source in s.sources.clone() {
+        if source.name == body.source {
+            return agent.sources.query(source, body.question, s.shell.clone(), std.path.parent(s.mem_db) ?? ".")
+        }
+    }
+    agent.sources.Answer { hits: Vec.new(), note: "there is no memory source called ${body.source}" }
+}
+
 priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillView> needs { std.sys.Fs } {
     let out: Vec<SkillView> = Vec.new()
     let s = snapshot(state)
@@ -820,6 +858,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
                 .Some(v) => v.clone(),
                 .None => "",
             },
+            sources: s.sources.clone(),
             mem_source: "",
             config_db: s.config_db.clone(),
             skill_roots: s.skill_roots.clone(),
@@ -960,6 +999,14 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
 
     fn list_skills() -> Vec<SkillView> {
         skill_views(state)
+    }
+
+    fn memory_sources() -> Vec<agent.sources.Source> {
+        sources_view(state)
+    }
+
+    fn memory_query(body: QueryRequest) -> agent.sources.Answer {
+        query_source(state, body)
     }
 
     fn toggle_skill(name: str, enabled: bool) -> SkillView fails { std.NotFound, AgentError } {
@@ -1262,6 +1309,7 @@ priv fn decide_approval(state: std.sync.Shared<std.sync.Mutex<State>>, id: str, 
         approval_db: s.approval_db.clone(),
         mem_source: "",
         shape: "",
+        sources: [],
         config_db: s.config_db.clone(),
         skill_roots: s.skill_roots.clone(),
         is_windows: false,

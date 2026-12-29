@@ -62,6 +62,12 @@ fn panel_memory() -> str {
     let b = std.text.Builder.new()
     b.push_str("<section id='memory' class='panel'>\n")
     b.push_str("<h2>What it remembers</h2>\n<div id='facts'></div>\n")
+    b.push_str("<h2>Other memories</h2>\n")
+    b.push_str("<div id='sources'></div>\n")
+    b.push_str("<div class='row'><select id='source'></select>")
+    b.push_str("<input id='squestion' placeholder='ask that memory'>")
+    b.push_str("<button id='sask'>Ask</button></div>\n")
+    b.push_str("<div id='sanswer'></div>\n")
     b.push_str("<h2>Remember something</h2>\n")
     b.push_str("<div class='row'><input id='mtext' placeholder='the fact'>")
     b.push_str("<input id='mabout' placeholder='what it is about'>")
@@ -180,13 +186,23 @@ fn script() -> str {
     b.push_str("function boot(){")
     b.push_str("api('/api/status').then(function(s){el('who').textContent=s.agent;el('whoami').textContent=s.model+' - '+s.tools.length+' tools, '+s.sessions+' conversations, '+s.facts+' facts'})\n")
     b.push_str("post('/api/sessions',{title:'Browser'}).then(function(s){sid=s.id;say('sys','a new conversation: '+sid)})\n")
-    b.push_str("loadFacts();loadTools();loadJobs();loadRounds();themeButtons()}\n")
+    b.push_str("loadFacts();loadTools();loadJobs();loadRounds();loadSources();themeButtons()}\n")
     b.push_str("function loadFacts(){api('/api/memory').then(function(f){var rows=f.map(function(x){return [x.text, (x.context?'['+x.context+'] ':'')+(x.about?'about '+x.about:''), x.created_at]});\n")
-    // The innerHTML here is only ever set to the empty string, to clear a
+    // Every innerHTML in this page is set to the EMPTY string, to clear a
     // node before it is filled again. Everything that goes into the page
-    // is put there with textContent, so nothing the agent says can become
-    // markup.
+    // is put there with textContent, so nothing the agent says, and
+    // nothing a memory source answers, can become markup.
     b.push_str("el('facts').innerHTML='';el('facts').appendChild(table(['fact','structure','when'],rows))})}\n")
+    b.push_str("function loadSources(){api('/api/memory/sources').then(function(list){")
+    b.push_str("var box=el('sources');var pick=el('source');box.innerHTML='';")
+    b.push_str("list.forEach(function(s){var d=document.createElement('div');d.textContent=s.name+' ('+s.kind+')';box.appendChild(d);")
+    b.push_str("var o=document.createElement('option');o.value=s.name;o.textContent=s.name;pick.appendChild(o)})})}\n")
+    b.push_str("function askSource(){var name=el('source').value;var q=el('squestion').value.trim();")
+    b.push_str("if(!name||!q){return}el('sanswer').textContent='asking '+name+'...';")
+    b.push_str("post('/api/memory/query',{source:name,question:q}).then(function(a){")
+    b.push_str("var out=document.createElement('div');out.className='msg sys';")
+    b.push_str("out.textContent=(a.note&&a.note)?a.note:((a.hits&&a.hits.length)?a.hits.map(function(h){return h.text}).join('\\n'):'nothing matched');")
+    b.push_str("el('sanswer').appendChild(out)})}\n")
     b.push_str("function loadTools(){api('/api/tools').then(function(t){var rows=t.map(function(x){return [x.name, x.description||'', x.enabled?'on':'off']});\n")
     b.push_str("el('tools').innerHTML='';el('tools').appendChild(table(['tool','what it does','state'],rows))})}\n")
     b.push_str("function loadJobs(){api('/api/cron/jobs').then(function(j){var rows=j.map(function(x){return [x.name, x.schedule, x.prompt, x.enabled?'on':'off', x.next_run_at]});\n")
@@ -215,6 +231,7 @@ fn script() -> str {
     b.push_str("el('go').addEventListener('click',send)\n")
     b.push_str("el('mic').addEventListener('click',micClick)\n")
     b.push_str("el('say').addEventListener('keydown',function(e){if(e.key==='Enter'){send()}})\n")
+    b.push_str("el('sask').addEventListener('click',askSource)\n")
     b.push_str("el('mremember').addEventListener('click',function(){var text=el('mtext').value.trim();if(!text){return}\n")
     b.push_str("post('/api/memory',{text:text,about:el('mabout').value.trim(),context:el('mcontext').value.trim(),kind:'fact',replaces:0}).then(function(){")
     b.push_str("el('mtext').value='';el('mabout').value='';el('mcontext').value='';loadFacts()})})\n")

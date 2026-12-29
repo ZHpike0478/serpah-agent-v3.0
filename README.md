@@ -426,6 +426,64 @@ matters is:
 blood lint | grep -E 'lint\[' | grep -E '\(agent\.' | wc -l
 ```
 
+## Other memories
+
+The agent's own memory is one source. It can be connected to others,
+and it is told what they are so it knows when to ask.
+
+| kind | what it is | how it is reached |
+|---|---|---|
+| `local` | the agent's own SQLite memory | in process |
+| `markdown` | a directory of notes — the Obsidian vaults, the *Coding Brain* | the notes are read and matched |
+| `gbrain` | the shared brain on this machine | its command line |
+| `http` | an endpoint that answers questions | `POST {"query": "..."}`, answered with `{"hits": [...]}` |
+
+The sources are in `sources.json`, and the file comes from
+`BLOOD_AGENT_SOURCES` (default `sources.json`, beside the agent):
+
+```json
+{ "sources": [
+    { "name": "coding_brain", "kind": "markdown",
+      "address": "C:/Users/steph/OneDrive/Documents/Coding_Brain",
+      "writable": false }
+] }
+```
+
+**A source is read-only unless it says otherwise.** Writing into
+somebody else's memory is a decision for a person, not for an agent.
+
+The agent reaches them with a tool:
+
+```
+> recall_from: Ownership and borrow
+  A borrow is a loan.
+```
+
+and you can reach them from the API or the page:
+
+```sh
+curl http://127.0.0.1:8790/api/memory/sources
+curl -X POST http://127.0.0.1:8790/api/memory/query \
+  -H 'Content-Type: application/json' \
+  -d '{"source": "coding_brain", "question": "traps in the blood language"}'
+```
+
+Eight sources are wired on this machine: `coding_brain` (72 notes),
+`legal_brain` (50), `hacking_brain`, `finance_brain`,
+`stock_market_brain`, `business_brain`, `obsidian` and `gbrain`.
+
+**GBrain cannot be read while Hermes is running.** A brain is
+single-writer, and the `gbrain serve` that Hermes starts holds the
+lock — so the agent's query says so rather than pretending to have found
+nothing:
+
+```
+gbrain: the brain is open in another program, and a brain can only be opened once
+```
+
+That is the honest answer, and it is the right one: the agent would
+otherwise quietly return nothing and look like it had no memories.
+
 ## The page
 
 The agent has a page. Start the server and open it:

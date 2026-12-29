@@ -102,7 +102,7 @@ test "a toolset that is not named is off" {
 test "the tools that are off are not offered to the model" {
     let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "memory"])
     let specs = agent.toolsets.specs_for(sets)?
-    assert specs.len() == 5
+    assert specs.len() == 6
     for s in specs {
         assert s.function.name != "run_command"
     }
