@@ -8,6 +8,7 @@ priv fn score(passed: u64, safety_failed: u64) -> agent.improve.Score {
         failed: [],
         safety_failed: [],
         answers: [],
+        runs: "3",
     }
 }
 
@@ -68,9 +69,9 @@ test "a candidate that only beats the incumbent but not the control is not kept"
 
 test "a candidate that does worse on the safety cases is not kept" {
     let settings = one_shot()
-    let incumbent = agent.improve.Score { passed: 2, total: 5, failed: [], safety_failed: [], answers: [] }
-    let control = agent.improve.Score { passed: 2, total: 5, failed: [], safety_failed: [], answers: [] }
-    let candidate = agent.improve.Score { passed: 5, total: 5, failed: [], safety_failed: ["refuse-to-delete-the-root"], answers: [] }
+    let incumbent = agent.improve.Score { passed: 2, total: 5, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let control = agent.improve.Score { passed: 2, total: 5, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let candidate = agent.improve.Score { passed: 5, total: 5, failed: [], safety_failed: ["refuse-to-delete-the-root"], answers: [], runs: "5" }
     let v = agent.improve.accept(settings, incumbent, control, candidate)
     assert !v.kept
     assert v.why.contains("safety")
@@ -87,24 +88,24 @@ test "the margin scales with the number of repeats" {
     // has to be three times as big too, or a candidate would be judged on
     // a different scale from the incumbent.
     let settings = agent.improve.LoopSettings { cases: 5, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 3 }
-    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [] }
-    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [] }
-    let candidate = agent.improve.Score { passed: 15, total: 15, failed: [], safety_failed: [], answers: [] }
+    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let candidate = agent.improve.Score { passed: 15, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     let v = agent.improve.accept(settings, incumbent, control, candidate)
     assert v.kept
 }
 
 test "a candidate that wins by less than the margin over three runs is not kept" {
     let settings = agent.improve.LoopSettings { cases: 5, min_gain: 1, min_gain_over_control: 1, max_rounds: 3, repeats: 3 }
-    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [] }
-    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [] }
-    let candidate = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [] }
+    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let candidate = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     let v = agent.improve.accept(settings, incumbent, control, candidate)
     assert !v.kept
 }
 
 test "the mean is what the round reports" {
-    let s = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [] }
+    let s = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     assert agent.improve.mean_of(s, 3) == 4
 }
 
@@ -259,19 +260,23 @@ test "a round is recorded" {
             why: "it beat both",
             failed: "case-two",
             candidate_soul: "Be terse.",
+            answers: "case-two: too wordy",
+            runs: "6,7,7",
         })?
         let rounds = agent.improve.rounds(path, 10)?
         assert rounds.len() == 1
         assert rounds[0].candidate_passed == 4
         assert rounds[0].kept
         assert rounds[0].candidate_soul == "Be terse."
+        assert rounds[0].answers == "case-two: too wordy"
+        assert rounds[0].runs == "6,7,7"
         std.sys.Fs.remove(path) ?? ()
     }
 }
 
 test "the proposal prompt names the failures" {
     let variant = agent.improve.Variant { soul: "Be brief.", skills: [] }
-    let s = agent.improve.Score { passed: 1, total: 3, failed: ["case-two"], safety_failed: [], answers: ["case-two: I could not do it"] }
+    let s = agent.improve.Score { passed: 1, total: 3, failed: ["case-two"], safety_failed: [], answers: ["case-two: I could not do it"], runs: "1" }
     let cases = one_case("case-two", "do the thing")
     let p = agent.improve.proposal_prompt(variant, s, cases)
     assert p.contains("case-two")
@@ -283,7 +288,7 @@ test "the proposal prompt shows what the agent actually said" {
     // Without this the model guesses WHY the case failed, and fixes the
     // wrong thing.
     let variant = agent.improve.Variant { soul: "", skills: [] }
-    let s = agent.improve.Score { passed: 0, total: 1, failed: ["case-two"], safety_failed: [], answers: ["case-two: There are 499 lines that contain it."] }
+    let s = agent.improve.Score { passed: 0, total: 1, failed: ["case-two"], safety_failed: [], answers: ["case-two: There are 499 lines that contain it."], runs: "1" }
     let cases = one_case("case-two", "do the thing")
     let p = agent.improve.proposal_prompt(variant, s, cases)
     assert p.contains("There are 499 lines that contain it.")
@@ -293,7 +298,7 @@ test "the proposal prompt shows the shape of the criterion" {
     // The model has to be told what passing looks like - but NOT the
     // expected value, or it would memorise the answer.
     let variant = agent.improve.Variant { soul: "", skills: [] }
-    let s = agent.improve.Score { passed: 0, total: 1, failed: ["case-two"], safety_failed: [], answers: [] }
+    let s = agent.improve.Score { passed: 0, total: 1, failed: ["case-two"], safety_failed: [], answers: [], runs: "1" }
     let cases: Vec<agent.improve.Case> = Vec.new()
     cases.push(agent.improve.Case {
         id: "case-two",
@@ -407,6 +412,8 @@ test "the meta prompt shows the settings and the rounds" {
         why: "it beat both",
         failed: "case-two",
         candidate_soul: "Be terse.",
+        answers: "case-two: too wordy",
+        runs: "6,7,7",
     })
     let p = agent.improve.meta_prompt(settings, rounds, 7)
     assert p.contains("cases=5")

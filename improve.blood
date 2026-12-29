@@ -44,6 +44,10 @@ pub struct Score {
     /// What the agent actually said for each failure, so the model can see
     /// what went wrong instead of guessing.
     pub answers: Vec<str>
+    /// The score of each run, so the SPREAD is visible and not just the
+    /// mean. A mean of 7 from runs of 6, 7 and 8 is not the same fact as a
+    /// mean of 7 from runs of 7, 7 and 7.
+    pub runs: str
 }
 
 /// What one round found.
@@ -67,6 +71,11 @@ pub struct Round {
     /// The instructions the model proposed, so a rejected round can be
     /// looked at instead of guessed at.
     pub candidate_soul: str
+    /// What the agent actually said for the failing cases, so a round can
+    /// be read rather than inferred.
+    pub answers: str
+    /// The score of each run of the incumbent, so the spread is visible.
+    pub runs: str
 }
 
 /// The loop's own settings, which a round may rewrite.
@@ -118,10 +127,16 @@ const SCHEMA: str = "CREATE TABLE IF NOT EXISTS rounds (
     kept INTEGER NOT NULL,
     why TEXT NOT NULL,
     failed TEXT NOT NULL,
-    candidate_soul TEXT NOT NULL
+    candidate_soul TEXT NOT NULL,
+    answers TEXT NOT NULL,
+    runs TEXT NOT NULL
 )"
 
 const ADD_SOUL: str = "ALTER TABLE rounds ADD COLUMN candidate_soul TEXT NOT NULL DEFAULT ''"
+
+const ADD_ANSWERS: str = "ALTER TABLE rounds ADD COLUMN answers TEXT NOT NULL DEFAULT ''"
+
+const ADD_RUNS: str = "ALTER TABLE rounds ADD COLUMN runs TEXT NOT NULL DEFAULT ''"
 
 const SETTINGS_SCHEMA: str = "CREATE TABLE IF NOT EXISTS loop_settings (
     key TEXT PRIMARY KEY,
@@ -132,10 +147,40 @@ const SETTINGS_SCHEMA: str = "CREATE TABLE IF NOT EXISTS loop_settings (
 pub fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer { bsqlite.Database.close(move db) }
-    db.exec(SCHEMA)?
+    ensure_schema(mut db)?
     db.exec(SETTINGS_SCHEMA)?
     let rows = db.query("SELECT COUNT(*) FROM rounds")?
     rows.len()
+}
+
+/// Make sure the rounds table has every column this build expects.
+///
+/// A table made by an older build is brought up to date here, so a loop
+/// that has been running for weeks does not stop working because a column
+/// was added.
+fn ensure_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.exec(SCHEMA)?
+    // A column that is already there would make the ALTER fail, so it is
+    // checked for first.
+    if !column_exists(db.query("PRAGMA table_info(rounds)")?, "candidate_soul") {
+        let _ = db.exec(ADD_SOUL)?
+    }
+    if !column_exists(db.query("PRAGMA table_info(rounds)")?, "answers") {
+        let _ = db.exec(ADD_ANSWERS)?
+    }
+    if !column_exists(db.query("PRAGMA table_info(rounds)")?, "runs") {
+        let _ = db.exec(ADD_RUNS)?
+    }
+}
+
+/// Whether a table listing has a column with this name.
+fn column_exists(rows: bsqlite.RowSet, name: str) -> bool {
+    for r in 0..rows.len() {
+        if text_at(rows, r, 1) == name {
+            return true
+        }
+    }
+    false
 }
 
 /// Read the cases from a file.
@@ -304,6 +349,7 @@ pub fn score(
         failed: failed,
         safety_failed: safety_failed,
         answers: answers,
+        runs: num_str(passed),
     }
 }
 
@@ -328,11 +374,13 @@ pub fn mean_score(
     let failed: Vec<str> = Vec.new()
     let safety_failed: Vec<str> = Vec.new()
     let answers: Vec<str> = Vec.new()
+    let run_scores: Vec<str> = Vec.new()
     let r = 0u64
     while r < times {
         let s = score(cfg.clone(), variant.clone(), cases.clone())
         total_passed += s.passed
         total_total += s.total
+        run_scores.push(num_str(s.passed))
         for f in s.failed {
             if !failed.contains(f.clone()) {
                 failed.push(f.clone())
@@ -356,6 +404,7 @@ pub fn mean_score(
         failed: failed,
         safety_failed: safety_failed,
         answers: answers,
+        runs: join_list(run_scores, []),
     }
 }
 
@@ -491,9 +540,9 @@ pub fn parse_proposal(reply: str) -> str {
 pub fn record(path: str, r: Round) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer { bsqlite.Database.close(move db) }
-    db.exec(SCHEMA)?
+    ensure_schema(mut db)?
     let _ =    db.exec_params(
-        "INSERT INTO rounds (at, incumbent_passed, control_passed, candidate_passed, kept, why, failed, candidate_soul) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO rounds (at, incumbent_passed, control_passed, candidate_passed, kept, why, failed, candidate_soul, answers, runs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             bsqlite.OwnedVal.text(r.at.clone()),
             bsqlite.OwnedVal.Int(r.incumbent_passed.to_i64()),
@@ -503,6 +552,8 @@ pub fn record(path: str, r: Round) -> u64 needs { std.sys.Fs } fails { bsqlite.E
             bsqlite.OwnedVal.text(r.why.clone()),
             bsqlite.OwnedVal.text(r.failed.clone()),
             bsqlite.OwnedVal.text(r.candidate_soul.clone()),
+            bsqlite.OwnedVal.text(r.answers.clone()),
+            bsqlite.OwnedVal.text(r.runs.clone()),
         ],
     )?
     db.last_insert_rowid().to_u64()
@@ -512,9 +563,9 @@ pub fn record(path: str, r: Round) -> u64 needs { std.sys.Fs } fails { bsqlite.E
 pub fn rounds(path: str, limit: u64) -> Vec<Round> needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer { bsqlite.Database.close(move db) }
-    db.exec(SCHEMA)?
+    ensure_schema(mut db)?
     let rows = db.query_params(
-        "SELECT id, at, incumbent_passed, control_passed, candidate_passed, kept, why, failed, candidate_soul FROM rounds ORDER BY id DESC LIMIT ?",
+        "SELECT id, at, incumbent_passed, control_passed, candidate_passed, kept, why, failed, candidate_soul, answers, runs FROM rounds ORDER BY id DESC LIMIT ?",
         [bsqlite.OwnedVal.Int(limit.to_i64())],
     )?
     let out: Vec<Round> = Vec.new()
@@ -529,6 +580,8 @@ pub fn rounds(path: str, limit: u64) -> Vec<Round> needs { std.sys.Fs } fails { 
             why: text_at(rows, r, 6),
             failed: text_at(rows, r, 7),
             candidate_soul: text_at(rows, r, 8),
+            answers: text_at(rows, r, 9),
+            runs: text_at(rows, r, 10),
         })
     }
     out
@@ -628,6 +681,8 @@ pub fn run_round(
         why: verdict.why,
         failed: join_list(incumbent.failed.clone(), incumbent.safety_failed.clone()),
         candidate_soul: candidate.soul.clone(),
+        answers: join_list(incumbent.answers.clone(), []),
+        runs: incumbent.runs.clone(),
     }
     let id = record(db, r.clone())?
     let out = r

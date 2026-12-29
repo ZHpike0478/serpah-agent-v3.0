@@ -192,6 +192,11 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
     }
     let state = config(args)
     prepare(state.clone())?
+    // A way to see what the agent is actually being told, without having to
+    // guess.
+    if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SOUL") is .Some(_) {
+        std.sys.Stdio.write_out("--- soul ---\n${state.soul}\n--- toolsets ---\n${state.toolsets}\n")?
+    }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let runner_cfg = agent.runner.Config {
         base: state.base.clone(),
@@ -341,7 +346,14 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         if r.kept {
             kept += 1
         }
-        std.sys.Stdio.write_out("round ${r.id}: incumbent ${r.incumbent_passed} control ${r.control_passed} candidate ${r.candidate_passed} - ${r.why}\n")?
+        // The arms are measured several times, so the counts are totals.
+        // The MEANS are what a person wants to read.
+        std.sys.Stdio.write_out("round ${r.id}: incumbent ${r.incumbent_passed / settings.repeats} control ${r.control_passed / settings.repeats} candidate ${r.candidate_passed / settings.repeats} (of ${r.incumbent_passed / settings.repeats}) - ${r.why}\n")?
+        // The spread matters as much as the mean: 6,7,7 and 7,7,7 are
+        // different facts, and only one of them is a solid result.
+        if r.runs.len() > 0 {
+            std.sys.Stdio.write_out("         incumbent's own runs: ${r.runs}\n")?
+        }
     }
     if kept > 0 {
         // The winner is written to the agent's own settings, so the REAL

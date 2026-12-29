@@ -232,11 +232,14 @@ pub struct ApprovalView {
 pub struct ImproveRoundView {
     pub id: u64
     pub at: str
+    /// The totals over the round's runs. The MEANS are in the "why".
     pub incumbent_passed: u64
     pub control_passed: u64
     pub candidate_passed: u64
     pub kept: bool
     pub why: str
+    /// The cases the incumbent failed.
+    pub failed: str
     /// The instructions the model proposed, so a rejected round can be
     /// looked at instead of guessed at.
     pub candidate_soul: str
@@ -1107,6 +1110,7 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
                 candidate_passed: r.candidate_passed,
                 kept: r.kept,
                 why: r.why.clone(),
+                failed: r.failed.clone(),
                 candidate_soul: r.candidate_soul.clone(),
             })
         }
