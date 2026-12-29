@@ -1,1 +1,7 @@
 * text=auto eol=lf
+
+# Batch files are read by cmd.exe, which misreads a file that ends its
+# lines with LF only: inside a parenthesised block it stops treating the
+# rest as one command, and it tries to run the second line of a comment
+# as a command. They keep their CRLF endings in the repository.
+*.cmd text eol=crlf
