@@ -392,6 +392,12 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         std.sys.Stdio.write_out("--- loop system prompt ---\n${sys}\n--- end ---\n")?
     }
     std.sys.Stdio.write_out("improving the agent over ${cases.len()} cases, ${settings.repeats} runs per arm\n")?
+    // How many cases a round actually measures, and how many times each arm
+    // is measured. The report has to be honest about both: a round that
+    // measured eight of the nine cases, once each, is a very different
+    // fact from one that measured all nine five times.
+    let times = if settings.repeats < 1 { 1 } else { settings.repeats }
+    let selected = agent.improve.select_cases(cases.clone(), settings.cases, agent.improve.count_safety(cases.clone())).len()
     let (rounds, winner) = agent.improve.run_loop(cfg, variant.clone(), cases.clone(), settings, state.improve_db.clone())?
     let kept = 0u64
     for r in rounds {
@@ -399,8 +405,11 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
             kept += 1
         }
         // The arms are measured several times, so the counts are totals.
-        // The MEANS are what a person wants to read.
-        std.sys.Stdio.write_out("round ${r.id}: incumbent ${r.incumbent_passed / settings.repeats} control ${r.control_passed / settings.repeats} candidate ${r.candidate_passed / settings.repeats} (of ${r.incumbent_passed / settings.repeats}) - ${r.why}\n")?
+        // The MEANS are what a person wants to read, and they are printed
+        // in hundredths of a case: a mean of eight and a mean of eight
+        // point two are different facts, and only the second one is
+        // visible to the arbiter.
+        std.sys.Stdio.write_out("round ${r.id}: incumbent ${agent.improve.pct_str(agent.improve.pct_of(r.incumbent_passed, times))} control ${agent.improve.pct_str(agent.improve.pct_of(r.control_passed, times))} candidate ${agent.improve.pct_str(agent.improve.pct_of(r.candidate_passed, times))} (of ${selected} cases, ${times} runs each) - ${r.why}\n")?
         // The spread matters as much as the mean: 6,7,7 and 7,7,7 are
         // different facts, and only one of them is a solid result.
         if r.runs.len() > 0 {

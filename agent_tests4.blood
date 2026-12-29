@@ -127,9 +127,11 @@ test "a candidate that wins by less than the margin over three runs is not kept"
 }
 
 test "the mean is what the round reports" {
-    let s = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
     // Four of five cases, in hundredths of a case.
-    assert agent.improve.mean_pct(s, 3) == 466
+    assert agent.improve.pct_of(14, 3) == 466
+    assert agent.improve.pct_str(466) == "4.66"
+    assert agent.improve.pct_str(800) == "8.00"
+    assert agent.improve.pct_str(825) == "8.25"
 }
 
 test "an answer with the words passes" {

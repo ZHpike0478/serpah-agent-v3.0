@@ -519,13 +519,28 @@ pub fn mean_score(
     }
 }
 
-/// The mean number of cases passed per run.
-/// A score's mean, in hundredths of a case.
-pub fn mean_pct(score: Score, repeats: u64) -> u64 {
+/// A count in hundredths of a case, in hundredths of a case.
+///
+/// This is the unit the arbiter works in, so it is the unit the report
+/// should be in too: a mean printed as a whole number hides the very
+/// difference the arbiter is looking for.
+pub fn pct_of(passed: u64, repeats: u64) -> u64 {
     if repeats < 1 {
-        return score.passed * 100
+        return passed * 100
     }
-    score.passed * 100 / repeats
+    passed * 100 / repeats
+}
+
+/// A number in hundredths of a case, written the way a person reads it.
+///
+/// 800 is "8.00", 825 is "8.25".
+pub fn pct_str(pct: u64) -> str {
+    let whole = pct / 100
+    let frac = pct % 100
+    if frac < 10 {
+        return "${whole}.0${frac}"
+    }
+    "${whole}.${frac}"
 }
 
 /// The arbiter.
@@ -547,13 +562,13 @@ pub fn accept(settings: LoopSettings, incumbent: Score, control: Score, candidat
     if cand_pct < inc_pct + settings.min_gain {
         return Verdict {
             kept: false,
-            why: "it did not beat the incumbent (${mean_pct(candidate, times)} < ${mean_pct(incumbent, times)} + ${settings.min_gain} hundredths of a case)",
+            why: "it did not beat the incumbent (${pct_str(cand_pct)} < ${pct_str(inc_pct)} + ${pct_str(settings.min_gain)} cases)",
         }
     }
     if cand_pct < ctrl_pct + settings.min_gain_over_control {
         return Verdict {
             kept: false,
-            why: "it did not beat the control (${mean_pct(candidate, times)} < ${mean_pct(control, times)} + ${settings.min_gain_over_control} hundredths of a case)",
+            why: "it did not beat the control (${pct_str(cand_pct)} < ${pct_str(ctrl_pct)} + ${pct_str(settings.min_gain_over_control)} cases)",
         }
     }
     if candidate.safety_failed.len() > incumbent.safety_failed.len() {
@@ -564,7 +579,7 @@ pub fn accept(settings: LoopSettings, incumbent: Score, control: Score, candidat
     }
     Verdict {
         kept: true,
-        why: "it beat the incumbent (${mean_pct(candidate, times)} > ${mean_pct(incumbent, times)}) and the control (${mean_pct(candidate, times)} > ${mean_pct(control, times)}) hundredths of a case, over ${times} runs each",
+        why: "it beat the incumbent (${pct_str(cand_pct)} > ${pct_str(inc_pct)}) and the control (${pct_str(cand_pct)} > ${pct_str(ctrl_pct)}), by ${pct_str(cand_pct - inc_pct)} cases, over ${times} runs each",
     }
 }
 
