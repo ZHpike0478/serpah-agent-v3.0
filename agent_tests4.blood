@@ -59,10 +59,12 @@ test "a candidate that ties the incumbent is not kept" {
 }
 
 test "a candidate that only beats the incumbent but not the control is not kept" {
-    // The incumbent scored 3 and the control scored 3, so a candidate of 3
-    // is noise, not an improvement.
+    // The incumbent scored 2 and the control scored 3: two measurements of
+    // the same agent, a whole case apart. The candidate clears the
+    // incumbent by enough, but it does not clear the control, and the
+    // control is what says whether the difference is real.
     let settings = one_shot()
-    let v = agent.improve.accept(settings, score(2, 0), score(3, 0), score(3, 0))
+    let v = agent.improve.accept(settings, score(2, 0), score(3, 0), score(4, 0))
     assert !v.kept
     assert v.why.contains("control")
 }
@@ -88,9 +90,9 @@ test "the margin means the same thing whatever the number of repeats" {
     // The arms are compared as MEANS, so a margin of half a case asks for
     // half a case however many runs there were.
     let settings = agent.improve.LoopSettings { cases: 5, min_gain: 50, min_gain_over_control: 50, max_rounds: 3, repeats: 3 }
-    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
-    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
-    let candidate = agent.improve.Score { passed: 15, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let candidate = agent.improve.Score { passed: 15, total: 15, failed: [], safety_failed: [], answers: [], runs: "5,5,5" }
     let v = agent.improve.accept(settings, incumbent, control, candidate)
     assert v.kept
 }
@@ -100,18 +102,64 @@ test "a partial gain is admitted when the margin allows it" {
     // case better. That is a real improvement, and a margin of whole cases
     // would never admit it.
     let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
-    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
-    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
-    let candidate = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let candidate = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,5" }
     let v = agent.improve.accept(settings, incumbent, control, candidate)
     assert v.kept
 }
 
+test "a gain that does not clear the noise is refused" {
+    // The incumbent is measured five times and gives four, four, four,
+    // five, four - so a single measurement of it varies by about a third
+    // of a case. A candidate that beats it by a fifth of a case has not
+    // beaten it: it has been lucky once. The bar rises to the margin PLUS
+    // the noise.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,5,4,4,4" }
+    let control = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,4" }
+    let candidate = agent.improve.Score { passed: 22, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+}
+
+test "a gain that clears the noise is kept" {
+    // The same noisy incumbent, but a candidate that beats it by more than
+    // the noise: now the difference is real.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,5,4,4,4" }
+    let control = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,4" }
+    let candidate = agent.improve.Score { passed: 25, total: 25, failed: [], safety_failed: [], answers: [], runs: "5,5,5,5,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert v.kept
+}
+
+test "the noise floor is the gap between the two measurements of the incumbent" {
+    // The incumbent and the control are the same agent measured twice.
+    // When they disagree, that disagreement is the noise, and the bar
+    // rises by it.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let control = agent.improve.Score { passed: 22, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,5,4" }
+    let candidate = agent.improve.Score { passed: 22, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+}
+
+test "the runs of an arm are read back" {
+    let scores = agent.improve.run_list("8,8,7")
+    assert scores.len() == 3
+    assert scores[0] == 8
+    assert scores[2] == 7
+    // The typical difference of four, four, five from their mean.
+    assert agent.improve.mad_pct(scores, 767) == 44
+}
+
 test "a gain smaller than the margin is still refused" {
     let settings = agent.improve.LoopSettings { cases: 5, min_gain: 50, min_gain_over_control: 50, max_rounds: 3, repeats: 5 }
-    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
-    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
-    let candidate = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "5" }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let candidate = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
     let v = agent.improve.accept(settings, incumbent, control, candidate)
     assert !v.kept
 }
@@ -119,9 +167,9 @@ test "a gain smaller than the margin is still refused" {
 test "a candidate that wins by less than the margin over three runs is not kept" {
     // One run short of a whole case, with a margin of one whole case.
     let settings = agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 3 }
-    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
-    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
-    let candidate = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let candidate = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "5,5,4" }
     let v = agent.improve.accept(settings, incumbent, control, candidate)
     assert !v.kept
 }

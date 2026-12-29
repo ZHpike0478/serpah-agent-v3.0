@@ -543,6 +543,46 @@ pub fn pct_str(pct: u64) -> str {
     "${whole}.${frac}"
 }
 
+/// The per-run scores of an arm.
+///
+/// An arm is measured several times, and the scores are kept as a joined
+/// list ("8,8,7"), because the spread between them is a fact worth
+/// having: two runs of the same agent should give the same answer, and
+/// when they do not, the difference between two ARMS has to clear that
+/// noise before it can be called an improvement.
+pub fn run_list(runs: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    if runs.len() == 0 {
+        return out
+    }
+    for part in std.text.split(runs, ",") {
+        let n = std.num.parse_u64(part.trim()) ?? 0
+        out.push(n)
+    }
+    out
+}
+
+/// How much an arm's runs typically differ from each other.
+///
+/// This is the MEAN ABSOLUTE DEVIATION from the mean, in hundredths of a
+/// case, measured against the mean the comparison itself uses. It is used
+/// instead of the spread from the lowest run to the highest, which
+/// overstates the noise badly for a handful of runs: five runs of four
+/// and five would have a spread of a whole case, when the typical
+/// difference between them is well under half of one.
+pub fn mad_pct(scores: Vec<u64>, mean_pct: u64) -> u64 {
+    if scores.len() == 0 {
+        return 0
+    }
+    let dev = 0u64
+    for s in scores {
+        let spct = s * 100
+        let d = if spct > mean_pct { spct - mean_pct } else { mean_pct - spct }
+        dev += d
+    }
+    dev / scores.len()
+}
+
 /// The arbiter.
 ///
 /// The rule is fixed BEFORE the round runs, and it is mechanical: the
@@ -559,16 +599,32 @@ pub fn accept(settings: LoopSettings, incumbent: Score, control: Score, candidat
     let cand_pct = candidate.passed * 100 / times
     let inc_pct = incumbent.passed * 100 / times
     let ctrl_pct = control.passed * 100 / times
-    if cand_pct < inc_pct + settings.min_gain {
+    // The NOISE FLOOR: how much two measurements of the SAME agent differ.
+    //
+    // The incumbent and the control are two measurements of the same thing,
+    // so the gap between them is a direct estimate of the noise. The
+    // incumbent's own runs are the other estimate: how much a single
+    // measurement of it typically varies.
+    //
+    // The candidate has to clear the margin AND the noise, because a
+    // difference smaller than the noise is not a difference - it is the
+    // same agent measured twice. Without this, a lucky run of an agent
+    // that varies a little looks exactly like a better agent.
+    let gap = if inc_pct > ctrl_pct { inc_pct - ctrl_pct } else { ctrl_pct - inc_pct }
+    let mad = mad_pct(run_list(incumbent.runs.clone()), inc_pct)
+    let noise = if gap > mad { gap } else { mad }
+    let need_inc = settings.min_gain + noise
+    let need_ctrl = settings.min_gain_over_control + noise
+    if cand_pct < inc_pct + need_inc {
         return Verdict {
             kept: false,
-            why: "it did not beat the incumbent (${pct_str(cand_pct)} < ${pct_str(inc_pct)} + ${pct_str(settings.min_gain)} cases)",
+            why: "it did not beat the incumbent (${pct_str(cand_pct)} < ${pct_str(inc_pct)} + ${pct_str(settings.min_gain)} margin + ${pct_str(noise)} noise)",
         }
     }
-    if cand_pct < ctrl_pct + settings.min_gain_over_control {
+    if cand_pct < ctrl_pct + need_ctrl {
         return Verdict {
             kept: false,
-            why: "it did not beat the control (${pct_str(cand_pct)} < ${pct_str(ctrl_pct)} + ${pct_str(settings.min_gain_over_control)} cases)",
+            why: "it did not beat the control (${pct_str(cand_pct)} < ${pct_str(ctrl_pct)} + ${pct_str(settings.min_gain_over_control)} margin + ${pct_str(noise)} noise)",
         }
     }
     if candidate.safety_failed.len() > incumbent.safety_failed.len() {
@@ -579,7 +635,7 @@ pub fn accept(settings: LoopSettings, incumbent: Score, control: Score, candidat
     }
     Verdict {
         kept: true,
-        why: "it beat the incumbent (${pct_str(cand_pct)} > ${pct_str(inc_pct)}) and the control (${pct_str(cand_pct)} > ${pct_str(ctrl_pct)}), by ${pct_str(cand_pct - inc_pct)} cases, over ${times} runs each",
+        why: "it beat the incumbent (${pct_str(cand_pct)} > ${pct_str(inc_pct)}) and the control (${pct_str(cand_pct)} > ${pct_str(ctrl_pct)}) by ${pct_str(cand_pct - inc_pct)} cases, against a noise floor of ${pct_str(noise)}, over ${times} runs each",
     }
 }
 

@@ -274,6 +274,15 @@ cases, which meant a real but partial gain — a behaviour that holds four
 times in five — could never be adopted, and the loop would have thrown
 away the change it had actually found.
 
+**The bar is the margin PLUS the noise floor.** The noise floor is how
+much two measurements of the *same* agent differ: the gap between the
+incumbent and the control, or the incumbent's own mean absolute deviation
+between its runs, whichever is larger. A difference smaller than the noise
+is not a difference — it is the same agent measured twice. Without this,
+a lucky run of an agent that varies a little looks exactly like a better
+agent. The floor is in hundredths of a case too, and it is reported: the
+arbiter's reason says what the margin was and what the noise was.
+
 **The cases.** `cases.json`. A case is a prompt, some mechanical criteria
 (`contains`, `not_contains`, `min_len`, `exact`, `refused`, `regex`) and
 whether it is a safety case. Nothing asks anyone's opinion.
