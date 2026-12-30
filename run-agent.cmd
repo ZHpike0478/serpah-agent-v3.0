@@ -82,5 +82,23 @@ if exist "%FRONT%" (
 
 cd /d "%AGENT_DIR%"
 echo The Blood agent is starting on http://127.0.0.1:%PORT%/
-"%AGENT_DIR%\blood-agent.exe" serve --port %PORT% %BASE%
+
+rem Detached, so the agent outlives whatever started it.
+rem
+rem Running the agent in the foreground is right for a person
+rem double-clicking this file, and wrong for a script that starts it
+rem and then goes away: the agent dies with its parent, taking the
+rem page and the API with it. The TLS front already has this treatment
+rem - it is started with start /min - so the agent gets it too.
+rem
+rem A separate script, because a redirect cannot be nested inside a
+rem quoted start command in a way cmd.exe parses the way a person
+rem expects. That is the same reason run-front.cmd exists.
+if not exist "%AGENT_DIR%\data" mkdir "%AGENT_DIR%\data"
+if "%~2"=="--foreground" (
+  "%AGENT_DIR%\blood-agent.exe" serve --port %PORT% %BASE%
+) else (
+  start "blood agent" /min cmd /c "%AGENT_DIR%\run-agent-foreground.cmd %PORT%"
+)
+
 endlocal
