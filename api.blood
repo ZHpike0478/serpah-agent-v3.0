@@ -323,6 +323,10 @@ service Agent {
     @http.get(path: "/")
     fn index() -> http.Response
 
+    /// The script that draws the orb.
+    @http.get(path: "/orb.js")
+    fn orb_script() -> http.Response
+
     /// Who the agent is, what it can do and what it knows.
     @http.get(path: "/api/status")
     fn status() -> StatusView
@@ -678,10 +682,14 @@ priv fn cron_view(j: agent.cron.Job) -> CronJobView {
 /// The orb, as a data URI, so the page needs no second request.
 ///
 /// If the file is not there the page still works; it just has no orb.
-fn orb() -> str needs { std.sys.Fs } {
-    let bytes = try { std.sys.Fs.read_regular_bounded("assets/orb.webp", 4194304)? } catch { std.sys.IoError { .. } => return "" }
-    let encoded = std.enc.base64_str(bytes, std.enc.Base64.Standard)
-    "data:image/webp;base64,${encoded}"
+/// The script that draws the orb, served as a file of its own.
+///
+/// It is JavaScript rather than part of the page's inline script,
+/// because it is long and because it is easier to read in a file.
+fn orb_script() -> str needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded("assets/orb.js", 1048576)? } catch { std.sys.IoError { .. } => return "" }
+    let text = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => return "" }
+    text
 }
 
 priv fn sources_view(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<agent.sources.Source> {
@@ -756,7 +764,13 @@ pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str 
 layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
 
     fn index() -> http.Response {
-        http.Response.html(200, http.SafeHtml.raw_trusted(agent.web.page(orb())))
+        http.Response.html(200, http.SafeHtml.raw_trusted(agent.web.page()))
+    }
+
+    /// The script that draws the orb.
+    fn orb_script() -> http.Response {
+        let body = orb_script()
+        http.Response.with_content_type(http.Response.ok(body), "application/javascript")
     }
 
     /// Transcribe a recording.

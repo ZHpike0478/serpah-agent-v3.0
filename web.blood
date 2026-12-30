@@ -6,7 +6,7 @@ namespace agent.web
 /// script are all here, and the script talks to the same API everything
 /// else does. There is nothing here that the API cannot do - the page is
 /// a way to see and use the agent, not a second way to run it.
-pub fn page(orb: str) -> str {
+pub fn page() -> str {
     let b = std.text.Builder.new()
     b.push_str("<!doctype html>\n<html lang='en'>\n<head>\n")
     b.push_str("<meta charset='utf-8'>\n")
@@ -30,14 +30,16 @@ pub fn page(orb: str) -> str {
     b.push_str("<div class='content'>\n")
     b.push_str("<header><span id='whoami'></span><div id='themes' class='themes'></div></header>\n")
     b.push_str("<main>\n")
-    b.push_str(panel_chat(orb))
+    b.push_str(panel_chat())
     b.push_str(panel_memory())
     b.push_str(panel_tools())
     b.push_str(panel_schedule())
     b.push_str(panel_loop())
     b.push_str("</main>\n</div>\n<script>\n")
     b.push_str(script())
-    b.push_str("</script>\n</body>\n</html>\n")
+    b.push_str("</script>\n")
+    b.push_str("<script src='/orb.js'></script>\n")
+    b.push_str("</body>\n</html>\n")
     b.to_str()
 }
 
@@ -45,7 +47,7 @@ fn tab(id: str, label: str) -> str {
     "<button class='tab' data-tab='${id}'>${label}</button>"
 }
 
-fn panel_chat(orb: str) -> str {
+fn panel_chat() -> str {
     let b = std.text.Builder.new()
     b.push_str("<section id='chat' class='panel on'>\n")
     b.push_str("<div class='chat-wrap'>\n<div class='chat-main'>\n")
@@ -62,7 +64,7 @@ fn panel_chat(orb: str) -> str {
     b.push_str("remember things, ask for approval, and take dictation.</p>\n")
     b.push_str("</div>\n")
     b.push_str("<div class='orb-pane'>\n")
-    b.push_str("<div class='orb'><img src='${orb}' alt=''><div class='sheen'></div></div>\n")
+    b.push_str("<div class='orb'><canvas width='404' height='404'></canvas></div>\n")
     b.push_str("</div>\n</div>\n</section>\n")
     b.to_str()
 }
@@ -152,18 +154,14 @@ fn style() -> str {
     b.push_str(".chat-wrap{display:grid;grid-template-columns:minmax(0,1fr) 208px;gap:18px;align-items:start}")
     b.push_str(".chat-main{min-width:0}")
     b.push_str(".orb-pane{display:flex;flex-direction:column;align-items:center;position:sticky;top:12px}")
-    b.push_str(".orb{position:relative;width:100%;max-width:202px}")
-    b.push_str(".orb img{width:100%;display:block;filter:hue-rotate(var(--orb-hue)) drop-shadow(0 16px 34px var(--glow));animation:orbFloat 7.5s ease-in-out infinite}")
-    b.push_str(".orb::before{content:'';position:absolute;left:-18%;right:-18%;top:-14%;bottom:-14%;border-radius:50%;")
-    b.push_str("background:radial-gradient(circle at 50% 44%,var(--glow),transparent 66%);animation:orbBreathe 6s ease-in-out infinite;pointer-events:none}")
-    b.push_str(".orb .sheen{position:absolute;inset:0;border-radius:50%;pointer-events:none;")
-    b.push_str("background:conic-gradient(from 0deg,transparent 0 58%,var(--sheen) 76%,transparent 90%);mix-blend-mode:screen;")
-    b.push_str("mask-image:radial-gradient(circle at 50% 42%,#000 50%,transparent 66%);")
-    b.push_str("-webkit-mask-image:radial-gradient(circle at 50% 42%,#000 50%,transparent 66%);animation:orbSpin 28s linear infinite}")
+    b.push_str(".orb{position:relative;width:100%;max-width:212px;aspect-ratio:1;animation:orbFloat 7.5s ease-in-out infinite}")
+    b.push_str(".orb canvas{position:absolute;inset:0;width:100%;height:100%;display:block;")
+    b.push_str("filter:drop-shadow(0 12px 28px var(--glow))}")
+    b.push_str(".orb::before{content:'';position:absolute;left:-14%;right:-14%;top:-14%;bottom:-14%;border-radius:50%;")
+    b.push_str("background:radial-gradient(circle at 50% 46%,var(--glow),transparent 66%);animation:orbBreathe 6s ease-in-out infinite;pointer-events:none}")
     b.push_str("@keyframes orbFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}")
     b.push_str("@keyframes orbBreathe{0%,100%{opacity:.4;transform:scale(.97)}50%{opacity:.95;transform:scale(1.07)}}")
-    b.push_str("@keyframes orbSpin{to{transform:rotate(360deg)}}")
-    b.push_str("@media (prefers-reduced-motion:reduce){.orb img,.orb::before,.orb .sheen{animation:none}}")
+    b.push_str("@media (prefers-reduced-motion:reduce){.orb,.orb::before{animation:none}}")
     b.push_str("@media (max-width:660px){.chat-wrap{grid-template-columns:minmax(0,1fr)}.orb-pane{order:-1;position:static}.orb{max-width:150px}}")
     b.push_str(".tab{background:transparent;border:1px solid var(--line);color:var(--dim);padding:7px 13px;border-radius:11px;cursor:pointer;font:inherit;text-align:left;width:100%}")
     b.push_str(".tab:hover{color:var(--fg)}.tab.on{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600;box-shadow:0 0 20px var(--glow)}")

@@ -519,19 +519,23 @@ panel** on the left, and the content sits beside them. The panel is
 glass like the rest of it and it stays put while the content scrolls;
 on a narrow window it becomes a bar across the top.
 
-Beside the conversation stands the **orb**: a glass sphere with light
-turning inside it. It floats, it breathes, and a sheen turns slowly
-across it. It is part of the theme rather than pasted on top of one —
-each theme gives it its own colour, so it turns cyan under Jarvis,
-red under HAL 9000 and orange under Ember, and its halo takes the
-theme's glow.
+Beside the conversation stands the **orb**: a particle network turning
+on its own axis. Points of light joined by thin lines, crowding into a
+white-hot core the way the picture does — a few hundred points, some
+crowding the middle, some floating on the outer shell with a few
+strays beyond, and every point joined to its nearest neighbours.
 
-The picture is `assets/orb.webp`, carried in the page as a data URI so
-the browser makes no second request. It started as a stock PNG whose
-"transparent" background was a **checkerboard drawn into the pixels**,
-not transparency at all, so the background was taken out and the
-result re-encoded as a webp with a real alpha channel: 1.17 MB became
-45 KB.
+It is **drawn, not photographed**. The picture it is based on is a
+photograph of a terminal, so using it as an image would have put the
+terminal's text and the mouse cursor in the corner of the page and left
+the orb dull and still. Drawing it means it is sharp at any size, it
+genuinely turns, and it takes the theme's colour: the points and links
+are read from the theme's accent, the core stays white-hot, and
+changing the theme repaints it.
+
+The script is `assets/orb.js`, served at `/orb.js` as JavaScript, and
+the canvas is in the conversation pane. `prefers-reduced-motion` stops
+it turning and leaves it drawn once.
 
 | | |
 |---|---|
