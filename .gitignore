@@ -17,3 +17,12 @@ matches.txt
 out.txt
 result.txt
 data/
+
+# A BUILD lands in the working directory, and the agent's working
+# directory is this one. A clone made by the agent (llama.cpp and
+# anything else) would otherwise be 2GB of untracked files sitting in
+# the repository, and one `git add .` from committing all of it.
+#
+# The real home for a clone is C:\Users\steph\<name>-src, beside this
+# repository and out of it.
+llama.cpp/
