@@ -1,12 +1,18 @@
-/* The orb: a plasma sphere, breathing.
+/* The orb: a plasma sphere, breathing, in the theme's colour.
  *
  * It is drawn rather than photographed. The picture it is based on is a
  * violet ball of plasma: a dense purple body with pale veins swirling
- * through it, a white-hot core, a bright rim, and a bloom of light
+ * through it, a hot white core, a bright rim, and a bloom of light
  * around the outside. Drawing it means it is sharp at any size and the
  * veins actually flow.
  *
- * How it is made:
+ * The colour comes from the theme. Every theme defines an --accent
+ * colour, and the plasma is built from that: the same violet recipe,
+ * run in the theme's hue. So the orb is blue in the dark theme, cyan
+ * under Jarvis, red under HAL 9000, orange under Ember, and it repaints
+ * itself when the theme changes.
+ *
+ * How the plasma is made:
  *
  *   - a low resolution buffer is filled pixel by pixel. Each pixel is
  *     displaced by a field of noise that is itself displaced by
@@ -25,15 +31,6 @@
   'use strict';
 
   var TAU = Math.PI * 2;
-
-  /* The palette, taken from the picture it is based on: a deep violet
-     body, pale magenta veins, and a white core. */
-  var DEEP = [44, 2, 150];
-  var MID = [104, 12, 220];
-  var BRIGHT = [214, 92, 255];
-  var HOT = [255, 240, 255];
-  var RIM = [158, 58, 250];
-  var BLOOM = [120, 34, 250];
 
   function clamp(v) {
     return v < 0 ? 0 : (v > 1 ? 1 : v);
@@ -88,6 +85,102 @@
     return sum;
   }
 
+  /* --- colour ------------------------------------------------------- */
+
+  function parseColour(value, fallback) {
+    var v = (value || '').trim();
+    if (v.charAt(0) === '#') {
+      var hex = v.slice(1);
+      if (hex.length === 3) {
+        hex = hex.charAt(0) + hex.charAt(0) + hex.charAt(1) + hex.charAt(1) + hex.charAt(2) + hex.charAt(2);
+      }
+      if (hex.length >= 6) {
+        return [
+          parseInt(hex.slice(0, 2), 16),
+          parseInt(hex.slice(2, 4), 16),
+          parseInt(hex.slice(4, 6), 16)
+        ];
+      }
+      return fallback;
+    }
+    var m = v.match(/^rgba?\(([^)]+)\)$/);
+    if (m) {
+      var parts = m[1].split(',').map(function (n) { return parseFloat(n); });
+      if (parts.length >= 3 && parts.slice(0, 3).every(function (n) { return !isNaN(n); })) {
+        return [parts[0], parts[1], parts[2]];
+      }
+    }
+    return fallback;
+  }
+
+  function rgbToHsl(c) {
+    var r = c[0] / 255;
+    var g = c[1] / 255;
+    var b = c[2] / 255;
+    var max = Math.max(r, g, b);
+    var min = Math.min(r, g, b);
+    var h = 0;
+    var s = 0;
+    var l = (max + min) / 2;
+    var d = max - min;
+    if (d > 0.0001) {
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h = h / 6;
+    }
+    return [h, s, l];
+  }
+
+  function hsl(h, s, l) {
+    h = ((h % 1) + 1) % 1;
+    s = clamp(s);
+    l = clamp(l);
+    if (s === 0) {
+      var v = Math.round(l * 255);
+      return [v, v, v];
+    }
+    var q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    var p = 2 * l - q;
+    function hue(t) {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    }
+    return [
+      Math.round(hue(h + 1 / 3) * 255),
+      Math.round(hue(h) * 255),
+      Math.round(hue(h - 1 / 3) * 255)
+    ];
+  }
+
+  /* The plasma recipe, run in the theme's hue.
+   *
+   * The proportions are the ones the violet original was tuned to: a
+   * deep body, pale veins, a near-white core, a bright rim and a
+   * bloom. Only the hue changes.
+   */
+  function palette(accent) {
+    var hslc = rgbToHsl(accent);
+    var h = hslc[0];
+    var s = hslc[1];
+    /* A grey accent would give a grey orb, which reads as dead. Give
+       it some colour of its own. */
+    if (s < 0.25) s = 0.72;
+    return {
+      deep: hsl(h, Math.min(1, s * 1.05), 0.13),
+      mid: hsl(h, Math.min(1, s * 1.05), 0.37),
+      bright: hsl(h, Math.min(1, s * 0.95), 0.68),
+      hot: hsl(h, Math.min(1, s * 0.45), 0.97),
+      rim: hsl(h, Math.min(1, s * 1.05), 0.62),
+      bloom: hsl(h, Math.min(1, s * 0.95), 0.50)
+    };
+  }
+
   function start(canvas) {
     var ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -97,6 +190,13 @@
     var bctx = buffer.getContext('2d');
     var image = null;
     var res = 0;
+    var pal = palette([110, 168, 255]);
+
+    function readTheme() {
+      var style = window.getComputedStyle(document.documentElement);
+      var accent = parseColour(style.getPropertyValue('--accent'), [110, 168, 255]);
+      pal = palette(accent);
+    }
 
     function size() {
       var dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -113,6 +213,7 @@
     }
 
     var side = size();
+    readTheme();
 
     function plasma(t) {
       var data = image.data;
@@ -146,9 +247,9 @@
           var body = clamp(0.14 + 0.58 * (q * 0.65 + q2 * 0.45));
           var core = Math.exp(-r * r * 42.0);
 
-          var col = mix(DEEP, MID, body);
-          col = mix(col, BRIGHT, ridge * 0.92);
-          col = mix(col, HOT, core * 0.94);
+          var col = mix(pal.deep, pal.mid, body);
+          col = mix(col, pal.bright, ridge * 0.92);
+          col = mix(col, pal.hot, core * 0.94);
 
           data[i] = col[0];
           data[i + 1] = col[1];
@@ -173,9 +274,9 @@
 
       /* The bloom around the outside. */
       var bloom = ctx.createRadialGradient(cx, cy, R * 0.86, cx, cy, side * 0.52);
-      bloom.addColorStop(0, 'rgba(' + BLOOM[0] + ',' + BLOOM[1] + ',' + BLOOM[2] + ',0.42)');
-      bloom.addColorStop(0.45, 'rgba(' + BLOOM[0] + ',' + BLOOM[1] + ',' + BLOOM[2] + ',0.10)');
-      bloom.addColorStop(1, 'rgba(' + BLOOM[0] + ',' + BLOOM[1] + ',' + BLOOM[2] + ',0)');
+      bloom.addColorStop(0, 'rgba(' + pal.bloom[0] + ',' + pal.bloom[1] + ',' + pal.bloom[2] + ',0.42)');
+      bloom.addColorStop(0.45, 'rgba(' + pal.bloom[0] + ',' + pal.bloom[1] + ',' + pal.bloom[2] + ',0.10)');
+      bloom.addColorStop(1, 'rgba(' + pal.bloom[0] + ',' + pal.bloom[1] + ',' + pal.bloom[2] + ',0)');
       ctx.fillStyle = bloom;
       ctx.fillRect(0, 0, side, side);
 
@@ -187,16 +288,16 @@
       /* The rim: a bright edge, and the glow it throws. */
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.shadowColor = 'rgba(' + RIM[0] + ',' + RIM[1] + ',' + RIM[2] + ',0.95)';
+      ctx.shadowColor = 'rgba(' + pal.rim[0] + ',' + pal.rim[1] + ',' + pal.rim[2] + ',0.95)';
       ctx.shadowBlur = side * 0.055;
-      ctx.strokeStyle = 'rgba(' + RIM[0] + ',' + RIM[1] + ',' + RIM[2] + ',0.75)';
+      ctx.strokeStyle = 'rgba(' + pal.rim[0] + ',' + pal.rim[1] + ',' + pal.rim[2] + ',0.75)';
       ctx.lineWidth = Math.max(1, side * 0.008);
       ctx.beginPath();
       ctx.arc(cx, cy, R * 0.985, 0, TAU);
       ctx.stroke();
 
       ctx.shadowBlur = side * 0.10;
-      ctx.strokeStyle = 'rgba(' + RIM[0] + ',' + RIM[1] + ',' + RIM[2] + ',0.26)';
+      ctx.strokeStyle = 'rgba(' + pal.rim[0] + ',' + pal.rim[1] + ',' + pal.rim[2] + ',0.26)';
       ctx.lineWidth = Math.max(1, side * 0.016);
       ctx.beginPath();
       ctx.arc(cx, cy, R * 0.975, 0, TAU);
@@ -208,8 +309,27 @@
 
     requestAnimationFrame(draw);
 
+    /* A theme change repaints the orb in the new colour. */
+    function watchTheme() {
+      if (window.MutationObserver) {
+        new MutationObserver(function () {
+          readTheme();
+          if (reduced) requestAnimationFrame(draw);
+        }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      }
+      var box = document.getElementById('themes');
+      if (box) {
+        box.addEventListener('click', function () {
+          window.setTimeout(readTheme, 20);
+        });
+      }
+    }
+
+    watchTheme();
+
     window.addEventListener('resize', function () {
       side = size();
+      readTheme();
       if (reduced) requestAnimationFrame(draw);
     });
   }

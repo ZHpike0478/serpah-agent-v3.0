@@ -528,6 +528,13 @@ photograph of a rendered sphere, so using it as an image would have
 left the orb dull and still. Drawing it means it is sharp at any size
 and the veins actually flow.
 
+**The colour comes from the theme.** Every theme defines an `--accent`
+colour, and the plasma is built from it: the same recipe, run in the
+theme's hue. So the orb is blue in the dark theme, deeper blue in the
+light one, cyan under Jarvis, red under HAL 9000 and orange under
+Ember — and it repaints itself the moment the theme changes, because it
+watches the `data-theme` attribute.
+
 How it is made: a small buffer is filled pixel by pixel, and each
 pixel is displaced by a field of noise that is itself displaced by
 another field, so the veins swirl rather than merely wobble. The veins
