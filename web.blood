@@ -11,7 +11,7 @@ pub fn page() -> str {
     b.push_str("<!doctype html>\n<html lang='en'>\n<head>\n")
     b.push_str("<meta charset='utf-8'>\n")
     b.push_str("<meta name='viewport' content='width=device-width, initial-scale=1'>\n")
-    b.push_str("<title>Blood agent</title>\n")
+    b.push_str("<title>Seraph Agent</title>\n")
     // The theme is set before the page is drawn, so it does not flash
     // the wrong colours on the way in.
     b.push_str("<script>try{document.documentElement.setAttribute('data-theme',localStorage.getItem('blood-theme')||'dark')}catch(e){}</script>\n")
@@ -19,7 +19,7 @@ pub fn page() -> str {
     b.push_str(style())
     b.push_str("</style>\n</head>\n<body>\n")
     b.push_str("<aside class='side'>\n")
-    b.push_str("<div class='brand'><b id='who'>Blood agent</b></div>\n")
+    b.push_str("<div class='brand'><b id='who'>Seraph Agent</b></div>\n")
     b.push_str("<nav>")
     b.push_str(tab("chat", "Chat"))
     b.push_str(tab("memory", "Memory"))
@@ -104,7 +104,7 @@ fn panel_loop() -> str {
     b.push_str("<h2>The self-improvement loop</h2>\n<div id='rounds'></div>\n")
     b.push_str("<p class='hint'>Each round scores the agent, scores it again as a control, asks the model ")
     b.push_str("for better instructions, and scores those. A change is kept only when it beats both. ")
-    b.push_str("The loop is run from the command line: blood-agent improve.</p>\n</section>\n")
+    b.push_str("The loop is run from the command line: seraph-agent improve.</p>\n</section>\n")
     b.to_str()
 }
 

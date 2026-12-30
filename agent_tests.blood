@@ -208,7 +208,7 @@ test "the system prompt names the agent and its tools" {
             key: "k",
             model: "m",
             mem_path: "x",
-            name: "Blood",
+            name: "Seraph Agent",
             shell: "cmd.exe",
             soul: "",
             skills: "",
@@ -226,7 +226,7 @@ test "the system prompt names the agent and its tools" {
         }
         let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
         let prompt = agent.runner.system_prompt(cfg, names, "", false)
-        assert prompt.contains("You are Blood")
+        assert prompt.contains("You are Seraph Agent")
         assert prompt.contains("read_file")
         assert prompt.contains("run_command")
         // The agent is told what shell it has, so it does not reach for a
@@ -240,7 +240,7 @@ test "the system prompt carries what the agent remembers" {
             key: "k",
             model: "m",
             mem_path: "x",
-            name: "Blood",
+            name: "Seraph Agent",
             shell: "cmd.exe",
             soul: "",
             skills: "",
@@ -302,7 +302,7 @@ test "the API answers a status request" {
     provide { http.Client.Host, agent.api.AgentLayer(agent.api.shared_state(agent.api.default_state())), agent.api.Agent.App, http.Call.Loopback } {
         let api = agent.api.Agent.Client { base: "http://local" }
         let status = api.status()?
-        assert status.agent == "Blood"
+        assert status.agent == "Seraph Agent"
         assert status.tools.len() == 12
     }
 }

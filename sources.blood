@@ -318,7 +318,7 @@ fn run(shell: str, command: str, work_dir: str) -> str needs { std.sys.Process, 
     // The file has to be named in full: cmd.exe looks for a batch file
     // by its path, and a name with no directory in it is looked for
     // somewhere else.
-    let temp = "${work_dir}/blood-agent-source.cmd"
+    let temp = "${work_dir}/seraph-agent-source.cmd"
     let path_line = "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n"
     try { std.sys.Fs.write_atomic(temp, std.bytes.of_str("@echo off\r\n${path_line}${command}\r\n"))? } catch { std.sys.IoError { .. } => return "" }
     let cmd = std.sys.Command.win_shell(shell, temp)

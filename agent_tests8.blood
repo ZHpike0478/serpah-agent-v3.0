@@ -264,7 +264,7 @@ test "the system prompt names the memory sources" {
             key: "",
             model: "test-model",
             mem_path: mem,
-            name: "Blood",
+            name: "Seraph Agent",
             shell: "C:/Windows/system32/cmd.exe",
             soul: "",
             skills: "",

@@ -1,4 +1,4 @@
-// The sandbox the Blood agent runs model-written code in.
+// The sandbox the Seraph Agent runs model-written code in.
 //
 // It is a separate process on purpose. Nothing the model writes can reach the
 // agent's memory, its files or its network: this process is started with

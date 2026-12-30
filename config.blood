@@ -2,7 +2,7 @@ namespace agent.config
 
 /// The agent's own settings.
 ///
-/// Hermes keeps these in a profile directory with `config.yaml`; a Blood
+/// Hermes keeps these in a profile directory with `config.yaml`; a Seraph
 /// agent keeps them in a table, because the things it needs to remember
 /// between runs are small and named.
 @derive(std.Json, Eq, Show)
@@ -85,7 +85,7 @@ pub fn defaults() -> Settings {
     Settings {
         model: "gemma4:31b",
         base: "https://ollama.com/v1",
-        name: "Blood",
+        name: "Seraph Agent",
         soul: "",
         toolsets: ["files", "shell", "memory", "skills", "extend"],
         skills: [],

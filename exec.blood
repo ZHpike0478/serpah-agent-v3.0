@@ -409,7 +409,7 @@ fn run_command(arguments: str, ctx: Context) -> Outcome needs { std.sys.Process,
     let dir = std.path.parent(ctx.cfg.mem_path) ?? "."
     let path_line = "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n"
     let stamp = std.text.replace(ctx.now, ":", "-")
-    let temp = "${dir}/blood-agent-cmd-${stamp}.cmd"
+    let temp = "${dir}/seraph-agent-cmd-${stamp}.cmd"
     try { std.sys.Fs.write_atomic(temp, std.bytes.of_str(
         "@echo off\r\n${path_line}${command}\r\n"
     ))? } catch { std.sys.IoError { .. } => return Outcome { text: "run_command could not write the command to a file", ok: false } }

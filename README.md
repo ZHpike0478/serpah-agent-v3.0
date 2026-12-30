@@ -1,4 +1,4 @@
-# blood-agent
+# seraph-agent
 
 An agent written in Blood, with the same shape of API as Hermes Desktop.
 
@@ -7,17 +7,17 @@ facts across sessions, fires scheduled jobs on its own, and serves an HTTP API
 shaped like the one Hermes Desktop's UI already speaks.
 
 ```
-$ blood-agent ask "What is 2+2? Reply with just the number."
+$ seraph-agent ask "What is 2+2? Reply with just the number."
 4
 
-$ blood-agent ask "Use the list_dir tool on C:/Users/steph/blood-agent, then tell me exactly which .blood files are there."
+$ seraph-agent ask "Use the list_dir tool on C:/Users/steph/seraph-agent, then tell me exactly which .blood files are there."
 > list_dir: api.blood\nmain.blood\n...
-The `.blood` files in C:/Users/steph/blood-agent are: api.blood, main.blood, ...
+The `.blood` files in C:/Users/steph/seraph-agent are: api.blood, main.blood, ...
 
-$ blood-agent cron add "Morning recap" "daily 07:00" "Summarise yesterday"
+$ seraph-agent cron add "Morning recap" "daily 07:00" "Summarise yesterday"
 created Morning recap (20261229T050844Z) running daily 07:00
 
-$ blood-agent ask --quiet "Reply with exactly this token and nothing else: HARNESS_OK"
+$ seraph-agent ask --quiet "Reply with exactly this token and nothing else: HARNESS_OK"
 HARNESS_OK
 ```
 
@@ -30,7 +30,7 @@ can read it — the harness runs the agent as one of its channels.
 source /c/Users/steph/Programs/blood-toolchain/blood-env.sh   # clang + lld-link + SDK libs
 blood check
 blood test
-blood build -o blood-agent.exe
+blood build -o seraph-agent.exe
 ```
 
 Blood 0.0.22 on Windows, no Visual Studio needed (see the `blood` Hermes
@@ -39,11 +39,11 @@ skill for the hand-assembled toolchain).
 ## Use
 
 ```sh
-./blood-agent.exe serve [--port N]     # the API, with the scheduler running
-./blood-agent.exe ask "<message>"      # one turn, printed
-./blood-agent.exe tools                # what it can do
-./blood-agent.exe cron <list|add|remove> [args]
-./blood-agent.exe skills               # the skills it can see
+./seraph-agent.exe serve [--port N]     # the API, with the scheduler running
+./seraph-agent.exe ask "<message>"      # one turn, printed
+./seraph-agent.exe tools                # what it can do
+./seraph-agent.exe cron <list|add|remove> [args]
+./seraph-agent.exe skills               # the skills it can see
 ```
 
 Environment:
@@ -51,10 +51,10 @@ Environment:
 | variable | meaning | default |
 |---|---|---|
 | `OLLAMA_API_KEY` | the key for the model endpoint | - |
-| `BLOOD_AGENT_BASE` | the OpenAI-compatible endpoint | `https://ollama.com/v1` |
-| `BLOOD_AGENT_MODEL` | the model | `gemma4:31b` |
-| `BLOOD_AGENT_DB` | the data directory | `./data` |
-| `BLOOD_AGENT_SKILLS` | the skills directory | - |
+| `SERAPH_AGENT_BASE` | the OpenAI-compatible endpoint | `https://ollama.com/v1` |
+| `SERAPH_AGENT_MODEL` | the model | `gemma4:31b` |
+| `SERAPH_AGENT_DB` | the data directory | `./data` |
+| `SERAPH_AGENT_SKILLS` | the skills directory | - |
 | `COMSPEC` | the shell `run_command` uses | `/bin/sh` |
 
 ## The API
@@ -112,7 +112,7 @@ that it has no shell, rather than being told off for calling one.
 ## Skills
 
 A skill is a set of instructions in a markdown file with a `---` front matter
-block, the same shape Hermes writes them. Point `BLOOD_AGENT_SKILLS` at a
+block, the same shape Hermes writes them. Point `SERAPH_AGENT_SKILLS` at a
 skills directory and the agent can see every skill in it; switch one on and
 its body goes into the system prompt.
 
@@ -195,8 +195,8 @@ it runs with. That power has a way back:
 
 | command | what it does |
 |---|---|
-| `blood-agent soul` | the instructions in force, and every change made to them |
-| `blood-agent soul --rollback` | put the previous instructions back |
+| `seraph-agent soul` | the instructions in force, and every change made to them |
+| `seraph-agent soul --rollback` | put the previous instructions back |
 
 Every adoption records the instructions it replaced, why it was changed,
 and the round that caused it. A rollback is itself recorded as a change,
@@ -242,7 +242,7 @@ run commands would be a way around the gate. The one thing the gate
 exists for is not to be a way around.
 
 ```
-$ blood-agent ask "Spawn a sub-agent with the role 'a word counter' and the
+$ seraph-agent ask "Spawn a sub-agent with the role 'a word counter' and the
   task 'Count the words in this sentence and give only the number: the quick
   brown fox jumps over the lazy dog'. Then tell me exactly what the
   sub-agent answered."
@@ -268,29 +268,29 @@ with what Windows already uses for every other program on this machine.
 `run-agent.cmd` starts both and points the agent at the front:
 
 ```sh
-C:\Users\steph\blood-agent\run-agent.cmd
+C:\Users\steph\seraph-agent\run-agent.cmd
 ```
 
 The front's own log is at `data\tls-front.log`, one line per request.
 
 To talk to the model directly instead — on a machine you trust — leave
-`BLOOD_AGENT_BASE` alone. It defaults to `https://ollama.com/v1`.
+`SERAPH_AGENT_BASE` alone. It defaults to `https://ollama.com/v1`.
 
 ### Where the base comes from
 
 The base is a **saved setting**, and the saved settings win over the
 environment: a change made through the API has to survive a restart. So
-`BLOOD_AGENT_BASE` only applies until a base has been saved. To point the
+`SERAPH_AGENT_BASE` only applies until a base has been saved. To point the
 agent somewhere for one run, use the flag:
 
 ```sh
-blood-agent serve --port 8790 --base http://127.0.0.1:8799/v1
+seraph-agent serve --port 8790 --base http://127.0.0.1:8799/v1
 ```
 
 The agent prints where it is actually talking to when it starts:
 
 ```
-blood-agent: the model is at http://127.0.0.1:8799/v1
+seraph-agent: the model is at http://127.0.0.1:8799/v1
 ```
 
 ### Cleartext, and only to this machine
@@ -316,7 +316,7 @@ So the shape of an answer is not left to the model's judgement. The
 caller names it, and the runner holds the answer to it:
 
 ```sh
-$ ./blood-agent.exe ask --shape number "How many of the lines in … contain the word ordinary?"
+$ ./seraph-agent.exe ask --shape number "How many of the lines in … contain the word ordinary?"
 499
 ```
 
@@ -415,7 +415,7 @@ and the packages (`bsqlite`, `tls`, `http`), not in this code.
 **How to count the findings.** The obvious grep is wrong:
 
 ```sh
-blood lint | grep -c '^(agent\|blood_agent)'   # 0 - WRONG
+blood lint | grep -c '^(agent\|seraph_agent)'   # 0 - WRONG
 ```
 
 Most findings start with a *file* name, not a namespace, so that grep
@@ -439,7 +439,7 @@ and it is told what they are so it knows when to ask.
 | `http` | an endpoint that answers questions | `POST {"query": "..."}`, answered with `{"hits": [...]}` |
 
 The sources are in `sources.json`, and the file comes from
-`BLOOD_AGENT_SOURCES` (default `sources.json`, beside the agent):
+`SERAPH_AGENT_SOURCES` (default `sources.json`, beside the agent):
 
 ```json
 { "sources": [
@@ -489,7 +489,7 @@ otherwise quietly return nothing and look like it had no memories.
 The agent has a page. Start the server and open it:
 
 ```sh
-./blood-agent.exe serve --port 8790
+./seraph-agent.exe serve --port 8790
 # then open http://127.0.0.1:8790/
 ```
 
@@ -594,7 +594,7 @@ Two tools reach them:
   (a `references/` folder, a `scripts/` folder), which the agent can
   read with `read_file`.
 
-The roots come from `BLOOD_AGENT_SKILL_ROOTS`: names and paths,
+The roots come from `SERAPH_AGENT_SKILL_ROOTS`: names and paths,
 separated by semicolons, each name and path separated by an equals
 sign.
 
@@ -607,7 +607,7 @@ only exists there, and it cannot give the agent that tool.
 Verified live:
 
 ```
-$ blood-agent ask "Use read_skill to read the skill called browser-automation.
+$ seraph-agent ask "Use read_skill to read the skill called browser-automation.
   Then tell me, in one sentence, what it is for and which tool it tells you to use."
 
 The `browser-automation` skill is for performing complex browser tasks beyond
@@ -650,11 +650,11 @@ context with noise.
 Live, on one machine:
 
 ```
-$ blood-agent ask "Remember this: the deploy key for the staging box lives in C:/keys/staging.
+$ seraph-agent ask "Remember this: the deploy key for the staging box lives in C:/keys/staging.
                     The subject is the staging deploy key and the topic is deployments."
 > remember: remembered (id 1)
 
-$ blood-agent ask "What do you know about deployments on this machine?"
+$ seraph-agent ask "What do you know about deployments on this machine?"
 --- memory ---
 What I remember:
 - [deployments] the deploy key for the staging box lives in C:/keys/staging (about staging deploy key)
@@ -664,13 +664,13 @@ The question never named the fact — the *topic* did. And after the agent
 learned the key had moved, the old location stopped coming back:
 
 ```
-$ blood-agent ask "Where is the staging deploy key?"
+$ seraph-agent ask "Where is the staging deploy key?"
 --- memory ---
 What I remember:
 - [deployments] the staging deploy key is rotated every 90 days (about staging deploy key)
 - [deployments] the staging deploy key has moved to C:/keys/staging-2026, so the old location is wrong (about staging deploy key)
 
-$ blood-agent ask "Where is the staging deploy key? Give just the path."
+$ seraph-agent ask "Where is the staging deploy key? Give just the path."
 C:/keys/staging-2026
 ```
 
@@ -786,7 +786,7 @@ behaviour.
 **Running it.**
 
 ```
-blood-agent improve [--cases FILE] [--rounds N] [--repeats N]
+seraph-agent improve [--cases FILE] [--rounds N] [--repeats N]
 
 `--cases` takes either the agent's own case file or a suite in the
 harness's format. `one-case.json` is a minimal example of the first: two

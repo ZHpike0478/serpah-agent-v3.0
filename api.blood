@@ -493,7 +493,7 @@ pub fn default_state() -> State {
         model: "gemma4:31b",
         session_db: "data/sessions.sqlite",
         mem_db: "data/memory.sqlite",
-        name: "Blood",
+        name: "Seraph Agent",
         shell: "cmd.exe",
         cron_db: "data/cron.sqlite",
         inbox_db: "data/inbox.sqlite",

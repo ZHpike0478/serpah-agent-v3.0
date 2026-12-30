@@ -1,24 +1,24 @@
-namespace blood_agent
+namespace seraph_agent
 
 /// The agent's command line.
 pub fn usage() -> str {
-    "blood-agent - an agent with a Hermes-Desktop-shaped API, written in Blood
+    "seraph-agent - an agent with a Hermes-Desktop-shaped API, written in Blood
 
 usage:
-  blood-agent serve [--port N] [--model M]
-  blood-agent ask \"<message>\" [--model M]
-  blood-agent tools
-  blood-agent cron <list|add|remove> [args]
-  blood-agent skills
-  blood-agent improve [--cases FILE] [--rounds N]
+  seraph-agent serve [--port N] [--model M]
+  seraph-agent ask \"<message>\" [--model M]
+  seraph-agent tools
+  seraph-agent cron <list|add|remove> [args]
+  seraph-agent skills
+  seraph-agent improve [--cases FILE] [--rounds N]
 
 environment:
   OLLAMA_API_KEY     the key for the model endpoint
-  BLOOD_AGENT_BASE   the endpoint (default https://ollama.com/v1)
-  BLOOD_AGENT_MODEL  the model (default gemma4:31b)
-  BLOOD_AGENT_DB     the data directory (default ./data)
-  BLOOD_AGENT_SKILLS the skills directory
-  BLOOD_AGENT_CASES  the benchmark cases for the improve loop
+  SERAPH_AGENT_BASE   the endpoint (default https://ollama.com/v1)
+  SERAPH_AGENT_MODEL  the model (default gemma4:31b)
+  SERAPH_AGENT_DB     the data directory (default ./data)
+  SERAPH_AGENT_SKILLS the skills directory
+  SERAPH_AGENT_CASES  the benchmark cases for the improve loop
 "
 }
 
@@ -59,6 +59,17 @@ fn flag_u64(args: Vec<str>, name: str, fallback: u64) -> u64 {
     }
 }
 
+/// The agent's own environment variable, under the new name or the old one.
+///
+/// The old name still works, so a setting that was made before the rename
+/// does not stop applying. One resolver, so no reader can miss the new name.
+fn agent_env(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("SERAPH_AGENT_${name}") {
+        .Some(v) => .Some(v),
+        .None => std.sys.Env.var_non_empty("BLOOD_AGENT_${name}"),
+    }
+}
+
 /// The agent's configuration, read from the environment and the saved
 /// settings.
 ///
@@ -66,7 +77,7 @@ fn flag_u64(args: Vec<str>, name: str, fallback: u64) -> u64 {
 /// agent has been told to do. The saved ones win for the things they cover,
 /// because a change made through the API has to survive a restart.
 fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
-    let base = match std.sys.Env.var_non_empty("BLOOD_AGENT_BASE") {
+    let base = match agent_env("BASE") {
         .Some(v) => v,
         .None => "https://ollama.com/v1",
     }
@@ -77,7 +88,7 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
     }
     let model = match flag_value(args, "--model") {
         .Some(m) => m,
-        .None => match std.sys.Env.var_non_empty("BLOOD_AGENT_MODEL") {
+        .None => match agent_env("MODEL") {
             .Some(m) => m,
             .None => "gemma4:31b",
         },
@@ -87,18 +98,18 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
         .Some(c) => c,
         .None => "/bin/sh",
     }
-    let dir = match std.sys.Env.var_non_empty("BLOOD_AGENT_DB") {
+    let dir = match agent_env("DB") {
         .Some(d) => d,
         .None => "data",
     }
-    let skills = match std.sys.Env.var_non_empty("BLOOD_AGENT_SKILLS") {
+    let skills = match agent_env("SKILLS") {
         .Some(d) => d,
         .None => "",
     }
     let roots = skill_roots(skills)
     // The other places the agent can find memories, and where the
     // speech-to-text engine is.
-    let sources_path = match std.sys.Env.var_non_empty("BLOOD_AGENT_SOURCES") {
+    let sources_path = match agent_env("SOURCES") {
         .Some(p) => p,
         .None => "sources.json",
     }
@@ -147,7 +158,7 @@ fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
     // A base given on the command line wins for this run only. It is not
     // saved: it says where the model is today, not what the agent has been
     // told to do. Without it the saved base stands, and without a saved one
-    // the environment's BLOOD_AGENT_BASE does.
+    // the environment's SERAPH_AGENT_BASE does.
     match flag_value(args, "--base") {
         .Some(b) => state.base = b,
         .None => (),
@@ -190,7 +201,7 @@ fn client_fetch(base: str) -> http.ClientFetchConfig {
 /// reader serves them all, and the only thing that differs is where they
 /// are and what they are called.
 ///
-/// The extra roots come from BLOOD_AGENT_SKILL_ROOTS: names and paths,
+/// The extra roots come from SERAPH_AGENT_SKILL_ROOTS: names and paths,
 /// separated by semicolons, each name and path separated by an equals
 /// sign. The name is what the agent and the page call the root.
 fn skill_roots(base: str) -> Vec<agent.skills.Root> needs { std.sys.Env } {
@@ -198,7 +209,7 @@ fn skill_roots(base: str) -> Vec<agent.skills.Root> needs { std.sys.Env } {
     if base.len() > 0 {
         out.push(agent.skills.Root { name: "hermes", dir: base.clone() })
     }
-    let extra = match std.sys.Env.var_non_empty("BLOOD_AGENT_SKILL_ROOTS") {
+    let extra = match agent_env("SKILL_ROOTS") {
         .Some(v) => v,
         .None => return out,
     }
@@ -272,7 +283,7 @@ fn paths_of(state: agent.api.State) -> agent.scheduler.Paths {
 /// Serve the agent's API, with the scheduler running underneath it.
 fn serve(args: Vec<str>) -> u8 needs { std.sys.Stdio, http.App, std.sys.Poll, std.sys.Clock, std.sys.Net } fails { std.sys.IoError, http.RouteConflict } {
     let port = flag_u64(args, "--port", 8790).to_u16()
-    std.sys.Stdio.write_out("blood-agent listening on http://127.0.0.1:${port}\n")?
+    std.sys.Stdio.write_out("seraph-agent listening on http://127.0.0.1:${port}\n")?
     std.sys.Stdio.write_out("  GET  /api/status\n")?
     std.sys.Stdio.write_out("  GET  /api/config      GET  /api/skills\n")?
     std.sys.Stdio.write_out("  GET  /api/tools/toolsets\n")?
@@ -328,14 +339,14 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         i += 1
     }
     if message.len() == 0 {
-        std.sys.Stdio.write_out("blood-agent ask needs a message\n")?
+        std.sys.Stdio.write_out("seraph-agent ask needs a message\n")?
         return 2
     }
     let state = config(args)
     prepare(state.clone())?
     // A way to see what the agent is actually being told, without having to
     // guess.
-    if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SOUL") is .Some(_) {
+    if agent_env("DEBUG_SOUL") is .Some(_) {
         // The memory the agent is told is the memory that bears on the
         // QUESTION, so the debug print asks for the same thing the turn
         // will: an empty query would show the most recent facts instead,
@@ -369,7 +380,7 @@ fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         approvals_mode: state.approvals_mode.clone(),
         approval_db: state.approval_db.clone(),
     }
-    if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SYSTEM") is .Some(_) {
+    if agent_env("DEBUG_SYSTEM") is .Some(_) {
         let sys = try { agent.runner.debug_system(runner_cfg.clone())? } catch { e => "(could not build it)" }
         std.sys.Stdio.write_out("--- system prompt ---\n${sys}\n--- end ---\n")?
     }
@@ -451,7 +462,7 @@ fn cron(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, st
         std.sys.Stdio.write_out("removed ${n} row(s)\n")?
         return 0
     }
-    std.sys.Stdio.write_out("usage: blood-agent cron <list|add|remove> [args]\n")?
+    std.sys.Stdio.write_out("usage: seraph-agent cron <list|add|remove> [args]\n")?
     2
 }
 
@@ -466,7 +477,7 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
     prepare(state.clone())?
     let cases_path = match flag_value(args.clone(), "--cases") {
         .Some(p) => p,
-        .None => match std.sys.Env.var_non_empty("BLOOD_AGENT_CASES") {
+        .None => match agent_env("CASES") {
             .Some(p) => p,
             .None => "cases.json",
         },
@@ -525,7 +536,7 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         approval_db: state.approval_db.clone(),
         is_windows: state.is_windows.clone(),
     }
-    if std.sys.Env.var_non_empty("BLOOD_AGENT_DEBUG_SYSTEM") is .Some(_) {
+    if agent_env("DEBUG_SYSTEM") is .Some(_) {
         let sys = try { agent.runner.debug_system(cfg.clone())? } catch { e => "(could not build it)" }
         std.sys.Stdio.write_out("--- loop system prompt ---\n${sys}\n--- end ---\n")?
     }
@@ -573,7 +584,7 @@ pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
         } }
         std.sys.Stdio.write_out("\nkept ${kept} round(s). The agent's instructions were updated.\n")?
         std.sys.Stdio.write_out("--- the new instructions ---\n${winner.soul}\n")?
-        std.sys.Stdio.write_out("(the previous ones are kept; 'blood-agent soul --rollback' puts them back)\n")?
+        std.sys.Stdio.write_out("(the previous ones are kept; 'seraph-agent soul --rollback' puts them back)\n")?
     } else {
         std.sys.Stdio.write_out("\nno round found a real improvement. The agent is unchanged.\n")?
     }
@@ -608,7 +619,7 @@ pub fn soul(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
         // instructions are kept and the change can be undone.
         let text = flag_value(args.clone(), "--set") ?? ""
         if text.len() == 0 {
-            std.sys.Stdio.write_out("blood-agent soul --set needs the instructions\n")?
+            std.sys.Stdio.write_out("seraph-agent soul --set needs the instructions\n")?
             return 2
         }
         let current = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
@@ -625,7 +636,7 @@ pub fn soul(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
             return 1
         } }
         std.sys.Stdio.write_out("the instructions are in force:\n${text}\n")?
-        std.sys.Stdio.write_out("(the previous ones are kept; 'blood-agent soul --rollback' puts them back)\n")?
+        std.sys.Stdio.write_out("(the previous ones are kept; 'seraph-agent soul --rollback' puts them back)\n")?
         return 0
     }
     let current = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
@@ -646,7 +657,7 @@ pub fn soul(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
 fn show_skills() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let state = config([])
     if state.skill_roots.len() == 0 {
-        std.sys.Stdio.write_out("no skills directory is set (BLOOD_AGENT_SKILLS)\n")?
+        std.sys.Stdio.write_out("no skills directory is set (SERAPH_AGENT_SKILLS)\n")?
         return 0
     }
     for found in agent.skills.all(state.skill_roots.clone()) {
@@ -702,7 +713,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad
         let state = config(rest.clone())
         // Where it is actually talking to. The saved settings can point
         // it somewhere else, so this is worth saying out loud.
-        std.sys.Stdio.write_out("blood-agent: the model is at ${state.base}\n")?
+        std.sys.Stdio.write_out("seraph-agent: the model is at ${state.base}\n")?
         prepare(state.clone())?
         let shared = agent.api.shared_state(state.clone())
         let fetch = client_fetch(state.base.clone())

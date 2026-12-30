@@ -1,4 +1,4 @@
-// The security suite for the Blood agent's code-mode sandbox.
+// The security suite for the Seraph Agent's code-mode sandbox.
 //
 // Every check here is an attempt to get out of the sandbox. The sandbox is
 // only worth having if none of them work, so this file is the test that
