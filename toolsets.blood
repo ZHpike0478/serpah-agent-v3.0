@@ -60,6 +60,13 @@ pub fn catalogue() -> Vec<Toolset> {
         enabled: true,
     })
 
+    out.push(Toolset {
+        name: "code",
+        label: "Code Mode",
+        description: "Write code that calls the tools, instead of calling them one at a time.",
+        tools: ["codemode"],
+        enabled: false,
+    })
     out
 }
 
@@ -86,13 +93,58 @@ pub fn apply(catalogue: Vec<Toolset>, enabled_names: Vec<str>) -> Vec<Toolset> {
 ///
 /// This is what the model is offered. A tool that is off is not offered, so
 /// the model cannot call it and cannot be told off for calling it.
+///
+/// When Code Mode is on, this is ONE tool: `codemode`. The others move
+/// inside the code, where the model reaches them as functions. That is the
+/// whole point - a model that has to choose between twelve tools spends
+/// its attention choosing, and a model that has one tool spends it on the
+/// work.
 pub fn allowed_tools(catalogue: Vec<Toolset>) -> Vec<str> {
     let out: Vec<str> = Vec.new()
+    if code_on(catalogue) {
+        out.push(agent.codemode.TOOL.clone())
+        return out
+    }
     for set in catalogue {
         if set.enabled {
             for t in set.tools {
                 out.push(t.clone())
             }
+        }
+    }
+    out
+}
+
+/// Whether Code Mode is on.
+pub fn code_on(catalogue: Vec<Toolset>) -> bool {
+    for set in catalogue {
+        if set.enabled && set.name == "code" {
+            return true
+        }
+    }
+    false
+}
+
+/// The tools the code inside a sandbox can call.
+///
+/// These are the tools that are on, minus the Code Mode tool itself: the
+/// code runs a tool, it does not run another sandbox.
+///
+/// The toolsets that are on are what decides this. Code Mode is a mode the
+/// agent is put into, not a replacement for the tools - the model still
+/// has read_file and run_command, it just reaches them from inside the
+/// code.
+pub fn inner_tools(catalogue: Vec<Toolset>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for set in catalogue {
+        if !set.enabled {
+            continue
+        }
+        for t in set.tools {
+            if t == agent.codemode.TOOL {
+                continue
+            }
+            out.push(t.clone())
         }
     }
     out

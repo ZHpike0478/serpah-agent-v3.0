@@ -156,6 +156,11 @@ pub fn catalogue() -> Vec<Tool> fails { std.json.Bad } {
         )?,
     })
 
+    out.push(Tool {
+        name: agent.codemode.TOOL.clone(),
+        description: agent.codemode.description(),
+        spec: agent.codemode.spec()?,
+    })
     out
 }
 

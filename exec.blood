@@ -1,5 +1,22 @@
 namespace agent.exec
 
+/// A tool run that stopped to ask a person.
+///
+/// The run is not finished: it is waiting for an answer, and it picks up
+/// where it left off once the answer comes.
+pub struct Pause {
+    /// The run that is waiting, so it can be picked up again.
+    pub execution: u64
+    /// Which call in the run is waiting.
+    pub seq: u64
+    /// The tool the code wanted to call.
+    pub tool: str
+    /// What it wanted to call it with.
+    pub arguments: str
+    /// Why it needs a person.
+    pub reason: str
+}
+
 /// What a tool run produced.
 pub struct Outcome {
     /// The text handed back to the model.
@@ -8,6 +25,11 @@ pub struct Outcome {
     /// way, because a tool that hides its failure teaches the model to
     /// believe it.
     pub ok: bool
+    /// Set when the run stopped for a person rather than finishing.
+    ///
+    /// The default is no pause, so every tool that does not need one
+    /// leaves it alone.
+    pub paused: Option<Pause> = .None
 }
 
 /// The arguments of a tool call, as the model sent them.
@@ -66,6 +88,9 @@ pub struct Context {
 
 /// Run one tool call and return what the model should see.
 pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
+    if name == "codemode" {
+        return agent.codemode.execute(arguments, ctx)
+    }
     if name == "read_file" {
         return read_file(arguments)
     }

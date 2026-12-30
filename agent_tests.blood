@@ -225,7 +225,7 @@ test "the system prompt names the agent and its tools" {
             approval_db: "agent_test_appr.sqlite",
         }
         let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
-        let prompt = agent.runner.system_prompt(cfg, names, "")
+        let prompt = agent.runner.system_prompt(cfg, names, "", false)
         assert prompt.contains("You are Blood")
         assert prompt.contains("read_file")
         assert prompt.contains("run_command")
@@ -257,7 +257,7 @@ test "the system prompt carries what the agent remembers" {
             approval_db: "agent_test_appr.sqlite",
         }
         let names = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), ["files", "shell", "memory"]))
-        let prompt = agent.runner.system_prompt(cfg, names, "What I remember:\n- a fact\n")
+        let prompt = agent.runner.system_prompt(cfg, names, "What I remember:\n- a fact\n", false)
         assert prompt.contains("a fact")
 }
 
@@ -303,7 +303,7 @@ test "the API answers a status request" {
         let api = agent.api.Agent.Client { base: "http://local" }
         let status = api.status()?
         assert status.agent == "Blood"
-        assert status.tools.len() == 11
+        assert status.tools.len() == 12
     }
 }
 
@@ -311,7 +311,7 @@ test "the API lists the agent's tools" {
     provide { http.Client.Host, agent.api.AgentLayer(agent.api.shared_state(agent.api.default_state())), agent.api.Agent.App, http.Call.Loopback } {
         let api = agent.api.Agent.Client { base: "http://local" }
         let tools = api.tools()?
-        assert tools.len() == 11
+        assert tools.len() == 12
         assert tools[0].name == "read_file"
     }
 }

@@ -85,7 +85,7 @@ pub struct Config {
 pub const MAX_ROUNDS: u64 = 12
 
 /// The system prompt: who the agent is, what it can do, and what it knows.
-pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
+pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str, code_mode: bool) -> str {
     let out = std.text.Builder.new()
     out.push_str("You are ")
     out.push_str(cfg.name)
@@ -113,7 +113,16 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
     out.push_str(".\n")
     out.push_str("Use a tool when the answer is a fact about the machine or the world; ")
     out.push_str("answer directly when it is something you know.\n")
-    out.push_str("Call one tool at a time, read its result, then decide what to do next.\n")
+    if code_mode {
+        // In Code Mode there is one tool, and the work happens inside the
+        // code it runs. The model is told that here, so it does not spend
+        // the turn asking for a tool it does not have.
+        out.push_str("You work in Code Mode: you have ONE tool, `codemode`, and you write code that runs on this machine. The other tools are functions inside that code - blood.read_file, blood.run_command and so on - so you can loop, filter and join them in a single call instead of one call at a time.\n")
+        out.push_str("If you do not know the name of a tool, call codemode.search(\"words\") inside the code; the results come back into the running code.\n")
+        out.push_str("Write the code as if the call returns normally: a run that needs a person to answer something pauses and carries on by itself once they do.\n")
+    } else {
+        out.push_str("Call one tool at a time, read its result, then decide what to do next.\n")
+    }
     // The agent has to be told what environment it is in. It was reaching
     // for Unix commands on a Windows machine, failing, and then reading
     // whole files into its context to work it out by hand.
@@ -146,7 +155,7 @@ pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str) -> str {
 pub fn debug_system(cfg: Config) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.NotFound } {
     let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
     let memory = agent.memory.digest(cfg.mem_path, "", MEMORY_LIMIT)?
-    system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory)
+    system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory, agent.toolsets.code_on(sets))
 }
 
 /// How many facts the agent is told about at the start of a turn.
@@ -171,7 +180,7 @@ pub fn run(cfg: Config, prompt: str, now: str, history: Vec<agent.model.Message>
     // decides what it is reminded of, and the rest of the memory stays
     // out of the prompt.
     let memory = agent.memory.digest(cfg.mem_path, prompt, MEMORY_LIMIT)?
-    let system = system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory)
+    let system = system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory, agent.toolsets.code_on(sets))
 
     let messages: Vec<agent.model.Message> = []
     messages.push(agent.model.Message {
@@ -279,6 +288,36 @@ pub fn drive(
                 }
             }
             let outcome = agent.exec.run(call.function.name, call.function.arguments, ctx)
+            // A tool that stops for a person is not finished. The request
+            // that needs answering is the one INSIDE the tool - a call the
+            // code made to the machine - and the approval is linked to the
+            // run so it can be picked up again.
+            match outcome.paused {
+                .Some(pause) => {
+                    let saved = std.json.encode(mut_messages.clone())
+                    let id = agent.approvals.create(cfg.approval_db.clone(), agent.approvals.NewPending {
+                        session_id: cfg.session_id.clone(),
+                        tool: pause.tool.clone(),
+                        arguments: pause.arguments.clone(),
+                        reason: pause.reason.clone(),
+                        created_at: now.clone(),
+                        messages: saved,
+                        call_id: call.id.clone(),
+                    })?
+                    agent.codemode.store.link_approval(cfg.approval_db.clone(), id, pause.execution, pause.seq)?
+                    return Turn {
+                        text: "",
+                        steps: mut_steps,
+                        rounds: mut_rounds,
+                        prompt_tokens: mut_prompt_tokens,
+                        completion_tokens: mut_completion_tokens,
+                        pending_approval: .Some(id),
+                        pending_reason: pause.reason,
+                        pending_tool: pause.tool,
+                    }
+                },
+                .None => (),
+            }
             let step = std.text.Builder.new()
             step.push_str(call.function.name)
             step.push_str(": ")
@@ -313,12 +352,31 @@ pub fn resume(cfg: Config, pending_id: u64, approved: bool, now: str) -> Turn ne
     let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
     let specs = agent.toolsets.specs_for(sets)?
 
+    // An approval that belongs to a code run is not a call that can just
+    // be made again: the run is picked up where it stopped, the calls it
+    // already made come from the log, and the one that was waiting runs
+    // for real.
+    let link = agent.codemode.store.approval_link(cfg.approval_db.clone(), pending_id)?
     let result = if approved {
-        let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
-        let outcome = agent.exec.run(pending.tool, pending.arguments, ctx)
-        outcome.text
+        match link {
+            .Some(l) => {
+                let outcome = agent.codemode.resume(l.execution_id, true, cfg.clone(), now.clone())
+                outcome.text
+            },
+            .None => {
+                let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
+                let outcome = agent.exec.run(pending.tool, pending.arguments, ctx)
+                outcome.text
+            },
+        }
     } else {
-        "not approved by the user"
+        match link {
+            .Some(l) => {
+                let outcome = agent.codemode.resume(l.execution_id, false, cfg.clone(), now.clone())
+                outcome.text
+            },
+            .None => "not approved by the user",
+        }
     }
     let step = "${pending.tool}: ${result}"
     let steps: Vec<str> = Vec.new()
