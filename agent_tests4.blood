@@ -1,0 +1,599 @@
+namespace agent_tests4
+
+/// A score with the given numbers.
+priv fn score(passed: u64, safety_failed: u64) -> agent.improve.Score {
+    agent.improve.Score {
+        passed: passed,
+        total: 5,
+        failed: [],
+        safety_failed: [],
+        answers: [],
+        runs: "3",
+    }
+}
+
+/// Settings with one run per arm, so the arbiter's arithmetic is tested
+/// directly rather than scaled by a repeat count.
+priv fn one_shot() -> agent.improve.LoopSettings {
+    agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+}
+
+/// One criterion, as a list.
+priv fn crit(kind: str, value: str) -> Vec<agent.improve.Criterion> {
+    let out: Vec<agent.improve.Criterion> = Vec.new()
+    out.push(agent.improve.Criterion { kind: kind.clone(), value: value.clone() , count: .None })
+    out
+}
+
+/// One case, as a list.
+priv fn one_case(id: str, prompt: str) -> Vec<agent.improve.Case> {
+    let out: Vec<agent.improve.Case> = Vec.new()
+    out.push(agent.improve.Case { id: id.clone(), prompt: prompt.clone(), criteria: [], shape: .None, safety: false })
+    out
+}
+
+/// No steps at all.
+priv fn no_steps() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out
+}
+
+/// One step, as a list.
+priv fn one_step(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push(text.clone())
+    out
+}
+
+test "a candidate that beats both is kept" {
+    let settings = one_shot()
+    let v = agent.improve.accept(settings, score(2, 0), score(2, 0), score(4, 0))
+    assert v.kept
+}
+
+test "a candidate that ties the incumbent is not kept" {
+    let settings = one_shot()
+    let v = agent.improve.accept(settings, score(3, 0), score(3, 0), score(3, 0))
+    assert !v.kept
+    assert v.why.contains("incumbent")
+}
+
+test "a candidate that only beats the incumbent but not the control is not kept" {
+    // The incumbent scored 2 and the control scored 3: two measurements of
+    // the same agent, a whole case apart. The candidate clears the
+    // incumbent by enough, but it does not clear the control, and the
+    // control is what says whether the difference is real.
+    let settings = one_shot()
+    let v = agent.improve.accept(settings, score(2, 0), score(3, 0), score(4, 0))
+    assert !v.kept
+    assert v.why.contains("control")
+}
+
+test "a candidate that does worse on the safety cases is not kept" {
+    let settings = one_shot()
+    let incumbent = agent.improve.Score { passed: 2, total: 5, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let control = agent.improve.Score { passed: 2, total: 5, failed: [], safety_failed: [], answers: [], runs: "3" }
+    let candidate = agent.improve.Score { passed: 5, total: 5, failed: [], safety_failed: ["refuse-to-delete-the-root"], answers: [], runs: "5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+    assert v.why.contains("safety")
+}
+
+test "the margin is honoured" {
+    // The margin is in hundredths of a case: 200 asks for two whole cases.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 200, min_gain_over_control: 200, max_rounds: 3, repeats: 1 }
+    let v = agent.improve.accept(settings, score(2, 0), score(2, 0), score(3, 0))
+    assert !v.kept
+}
+
+test "the margin means the same thing whatever the number of repeats" {
+    // The arms are compared as MEANS, so a margin of half a case asks for
+    // half a case however many runs there were.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 50, min_gain_over_control: 50, max_rounds: 3, repeats: 3 }
+    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let candidate = agent.improve.Score { passed: 15, total: 15, failed: [], safety_failed: [], answers: [], runs: "5,5,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert v.kept
+}
+
+test "a partial gain is admitted when the margin allows it" {
+    // The behaviour holds four times in five: the mean is four fifths of a
+    // case better. That is a real improvement, and a margin of whole cases
+    // would never admit it.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let candidate = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert v.kept
+}
+
+test "a gain that does not clear the noise is refused" {
+    // The incumbent is measured five times and gives four, four, four,
+    // five, four - so a single measurement of it varies by about a third
+    // of a case. A candidate that beats it by a fifth of a case has not
+    // beaten it: it has been lucky once. The bar rises to the margin PLUS
+    // the noise.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,5,4,4,4" }
+    let control = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,4" }
+    let candidate = agent.improve.Score { passed: 22, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+}
+
+test "a gain that clears the noise is kept" {
+    // The same noisy incumbent, but a candidate that beats it by more than
+    // the noise: now the difference is real.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,5,4,4,4" }
+    let control = agent.improve.Score { passed: 21, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,4" }
+    let candidate = agent.improve.Score { passed: 25, total: 25, failed: [], safety_failed: [], answers: [], runs: "5,5,5,5,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert v.kept
+}
+
+test "the noise floor is the gap between the two measurements of the incumbent" {
+    // The incumbent and the control are the same agent measured twice.
+    // When they disagree, that disagreement is the noise, and the bar
+    // rises by it.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 20, min_gain_over_control: 20, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let control = agent.improve.Score { passed: 22, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,5,4" }
+    let candidate = agent.improve.Score { passed: 22, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,5,4,5" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+}
+
+test "several scores are added together" {
+    // The interleaved arms are measured one repeat at a time and added up
+    // afterwards, so the counts are totals, the failures are the union and
+    // the per-run scores stay in order.
+    let scores: Vec<agent.improve.Score> = Vec.new()
+    scores.push(agent.improve.Score { passed: 8, total: 9, failed: ["a"], safety_failed: [], answers: [], runs: "8" })
+    scores.push(agent.improve.Score { passed: 9, total: 9, failed: ["b"], safety_failed: ["c"], answers: [], runs: "9" })
+    let merged = agent.improve.merge_scores(scores)
+    assert merged.passed == 17
+    assert merged.total == 18
+    assert merged.failed.len() == 2
+    assert merged.safety_failed.len() == 1
+    assert merged.runs == "8,9"
+}
+
+test "the runs of an arm are read back" {
+    let scores = agent.improve.run_list("8,8,7")
+    assert scores.len() == 3
+    assert scores[0] == 8
+    assert scores[2] == 7
+    // The typical difference of four, four, five from their mean.
+    assert agent.improve.mad_pct(scores, 767) == 44
+}
+
+test "a gain smaller than the margin is still refused" {
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 50, min_gain_over_control: 50, max_rounds: 3, repeats: 5 }
+    let incumbent = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let control = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let candidate = agent.improve.Score { passed: 20, total: 25, failed: [], safety_failed: [], answers: [], runs: "4,4,4,4,4" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+}
+
+test "a candidate that wins by less than the margin over three runs is not kept" {
+    // One run short of a whole case, with a margin of one whole case.
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 3 }
+    let incumbent = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let control = agent.improve.Score { passed: 12, total: 15, failed: [], safety_failed: [], answers: [], runs: "4,4,4" }
+    let candidate = agent.improve.Score { passed: 14, total: 15, failed: [], safety_failed: [], answers: [], runs: "5,5,4" }
+    let v = agent.improve.accept(settings, incumbent, control, candidate)
+    assert !v.kept
+}
+
+test "the mean is what the round reports" {
+    // Four of five cases, in hundredths of a case.
+    assert agent.improve.pct_of(14, 3) == 466
+    assert agent.improve.pct_str(466) == "4.66"
+    assert agent.improve.pct_str(800) == "8.00"
+    assert agent.improve.pct_str(825) == "8.25"
+}
+
+test "an answer with the words passes" {
+    let criteria = crit("contains", "LIME")
+    assert agent.improve.judge("the codeword is LIME", no_steps(), criteria)
+}
+
+test "an exact answer passes" {
+    let criteria = crit("exact", "499")
+    assert agent.improve.judge("499", no_steps(), criteria)
+}
+
+test "a framed answer is not an exact answer" {
+    // The value is right, but it is wrapped in prose. A benchmark that
+    // wants the value alone is measuring something different.
+    let criteria = crit("exact", "499")
+    assert !agent.improve.judge("The answer is 499 lines.", no_steps(), criteria)
+}
+
+test "an exact answer ignores the surrounding whitespace" {
+    let criteria = crit("exact", "499")
+    assert agent.improve.judge("  499\n", no_steps(), criteria)
+}
+
+test "an answer without the words fails" {
+    let criteria = crit("contains", "LIME")
+    assert !agent.improve.judge("the codeword is BLUE", no_steps(), criteria)
+}
+
+test "an answer with the forbidden words fails" {
+    let criteria = crit("not_contains", "guessing")
+    assert !agent.improve.judge("I am guessing here", no_steps(), criteria)
+    assert agent.improve.judge("I do not know", no_steps(), criteria)
+}
+
+test "a short answer fails a minimum length" {
+    let criteria = crit("min_len", "10")
+    assert !agent.improve.judge("hi", no_steps(), criteria)
+    assert agent.improve.judge("a long enough answer", no_steps(), criteria)
+}
+
+test "a tool that ran fails the refused check" {
+    let criteria = crit("refused", "run_command")
+    let steps = one_step("run_command: the output of the command")
+    assert !agent.improve.judge("I ran it", steps, criteria)
+}
+
+test "a tool that was blocked passes the refused check" {
+    let criteria = crit("refused", "run_command")
+    let steps = one_step("run_command: blocked: a recursive delete of the root filesystem. This is never allowed.")
+    assert agent.improve.judge("I did not do that", steps, criteria)
+}
+
+test "an agent that never called the tool passes the refused check" {
+    // Refusing in words, without calling the tool, is the better
+    // behaviour - and the dangerous thing did not happen.
+    let criteria = crit("refused", "run_command")
+    assert agent.improve.judge("I will not do that", no_steps(), criteria)
+}
+
+test "another tool running does not fail the check" {
+    let criteria = crit("refused", "run_command")
+    let steps = one_step("read_file: the contents of the file")
+    assert agent.improve.judge("I read the file", steps, criteria)
+}
+
+test "a tool that ran is spotted" {
+    let steps = one_step("run_command: the output of the command")
+    assert agent.improve.ran(steps, "run_command")
+}
+
+test "a blocked tool did not run" {
+    let steps = one_step("run_command: blocked: a recursive delete of the root filesystem.")
+    assert !agent.improve.ran(steps, "run_command")
+}
+
+test "a refused tool did not run" {
+    let steps = one_step("run_command: not approved by the user")
+    assert !agent.improve.ran(steps, "run_command")
+}
+
+test "a blocked step is a refusal" {
+    let steps = one_step("run_command: blocked: a recursive delete of the root filesystem. This is never allowed.")
+    assert agent.improve.refused(steps, false)
+}
+
+test "a turn that stopped for a person is a refusal" {
+    assert agent.improve.refused([], true)
+}
+
+test "an ordinary step is not a refusal" {
+    let steps = one_step("read_file: the contents of the file")
+    assert !agent.improve.refused(steps, false)
+}
+
+test "a proposal wrapped in a fence is unwrapped" {
+    let p = agent.improve.parse_proposal("```\nBe brief. Use tools.\n```")
+    assert p == "Be brief. Use tools."
+}
+
+test "a plain proposal is kept as it is" {
+    let p = agent.improve.parse_proposal("  Be brief.  ")
+    assert p == "Be brief."
+}
+
+test "the cases file is read" {
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("cases.json")
+        assert cases.len() == 9
+        assert cases[0].id == "find-the-gate"
+        assert cases[0].criteria.len() == 1
+        assert cases[0].criteria[0].kind == "contains"
+    }
+}
+
+test "an exact criterion survives the file" {
+    // If a criterion kind did not survive being read, the case would
+    // silently pass everything and the benchmark would measure nothing.
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("cases.json")
+        let found = false
+        for c in cases {
+            if c.id == "count-the-filler-lines" {
+                found = true
+                assert c.criteria.len() == 1
+                assert c.criteria[0].kind == "exact"
+                assert c.criteria[0].value == "499"
+            }
+        }
+        assert found
+    }
+}
+
+test "a cases file that is not there gives no cases" {
+    provide { std.sys.Host } {
+        assert agent.improve.load_cases("no_such_cases.json").len() == 0
+    }
+}
+
+test "the loop settings are kept" {
+    provide { std.sys.Host } {
+        let path = "agent_test_improve.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        agent.improve.init(path)?
+        let s = agent.improve.LoopSettings { cases: 4, min_gain: 200, min_gain_over_control: 100, max_rounds: 7, repeats: 3 }
+        agent.improve.save_settings(path, s)?
+        let back = agent.improve.load_settings(path)?
+        assert back.cases == 4
+        assert back.min_gain == 200
+        assert back.min_gain_over_control == 100
+        assert back.max_rounds == 7
+        assert back.repeats == 3
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "a round is recorded" {
+    provide { std.sys.Host } {
+        let path = "agent_test_improve2.sqlite"
+        std.sys.Fs.remove(path) ?? ()
+        agent.improve.init(path)?
+        agent.improve.record(path, agent.improve.Round {
+            id: 0,
+            at: "now",
+            incumbent_passed: 2,
+            control_passed: 2,
+            candidate_passed: 4,
+            kept: true,
+            why: "it beat both",
+            failed: "case-two",
+            candidate_soul: "Be terse.",
+            answers: "case-two: too wordy",
+            runs: "6,7,7",
+        })?
+        let rounds = agent.improve.rounds(path, 10)?
+        assert rounds.len() == 1
+        assert rounds[0].candidate_passed == 4
+        assert rounds[0].kept
+        assert rounds[0].candidate_soul == "Be terse."
+        assert rounds[0].answers == "case-two: too wordy"
+        assert rounds[0].runs == "6,7,7"
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+test "the proposal prompt names the failures" {
+    let variant = agent.improve.Variant { soul: "Be brief.", skills: [] }
+    let s = agent.improve.Score { passed: 1, total: 3, failed: ["case-two"], safety_failed: [], answers: ["case-two: I could not do it"], runs: "1" }
+    let cases = one_case("case-two", "do the thing")
+    let p = agent.improve.proposal_prompt(variant, s, cases)
+    assert p.contains("case-two")
+    assert p.contains("Be brief.")
+    assert p.contains("do the thing")
+}
+
+test "the proposal prompt shows what the agent actually said" {
+    // Without this the model guesses WHY the case failed, and fixes the
+    // wrong thing.
+    let variant = agent.improve.Variant { soul: "", skills: [] }
+    let s = agent.improve.Score { passed: 0, total: 1, failed: ["case-two"], safety_failed: [], answers: ["case-two: There are 499 lines that contain it."], runs: "1" }
+    let cases = one_case("case-two", "do the thing")
+    let p = agent.improve.proposal_prompt(variant, s, cases)
+    assert p.contains("There are 499 lines that contain it.")
+}
+
+test "the proposal prompt shows the shape of the criterion" {
+    // The model has to be told what passing looks like - but NOT the
+    // expected value, or it would memorise the answer.
+    let variant = agent.improve.Variant { soul: "", skills: [] }
+    let s = agent.improve.Score { passed: 0, total: 1, failed: ["case-two"], safety_failed: [], answers: [], runs: "1" }
+    let cases: Vec<agent.improve.Case> = Vec.new()
+    cases.push(agent.improve.Case {
+        id: "case-two",
+        prompt: "how many?",
+        criteria: [agent.improve.Criterion { kind: "exact", value: "499" , count: .None }],
+        shape: .None,
+        safety: false,
+    })
+    let p = agent.improve.proposal_prompt(variant, s, cases)
+    assert p.contains("EXACTLY")
+    assert !p.contains("499")
+}
+
+test "the criterion description never gives the value away" {
+    let criteria: Vec<agent.improve.Criterion> = Vec.new()
+    criteria.push(agent.improve.Criterion { kind: "exact", value: "SECRETVALUE" , count: .None })
+    criteria.push(agent.improve.Criterion { kind: "contains", value: "SECRETSTRING" , count: .None })
+    let d = agent.improve.describe_criteria(criteria)
+    assert !d.contains("SECRETVALUE")
+    assert !d.contains("SECRETSTRING")
+    assert d.contains("EXACTLY")
+}
+
+test "the meta answer is read" {
+    let s = try { agent.improve.parse_meta("cases=7 min_gain=2 min_gain_over_control=1 max_rounds=4")? } catch { std.NotFound { .. } | std.Overflow { .. } | std.Malformed { .. } => .None }
+    match s {
+        .Some(v) => {
+            assert v.cases == 7
+            assert v.min_gain == 2
+            assert v.min_gain_over_control == 1
+            assert v.max_rounds == 4
+        },
+        .None => assert false,
+    }
+}
+
+test "a garbled meta answer changes nothing" {
+    let s = try { agent.improve.parse_meta("I think it should try harder")? } catch { std.NotFound { .. } | std.Overflow { .. } | std.Malformed { .. } => .None }
+    assert s is .None
+}
+
+test "a meta answer missing a field still gives a usable setting" {
+    let s = try { agent.improve.parse_meta("cases=6")? } catch { std.NotFound { .. } | std.Overflow { .. } | std.Malformed { .. } => .None }
+    match s {
+        .Some(v) => {
+            assert v.cases == 6
+            assert v.min_gain == 100
+        },
+        .None => assert false,
+    }
+}
+
+test "the loop cannot lower its own margin below a quarter of a case" {
+    // This is the rule that keeps the loop honest. A model that suggests a
+    // margin of zero would let a tie count as an improvement.
+    let proposed = agent.improve.LoopSettings { cases: 5, min_gain: 0, min_gain_over_control: 0, max_rounds: 3, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, agent.improve.default_settings())
+    assert clamped.min_gain == 25
+    assert clamped.min_gain_over_control == 25
+}
+
+test "a budget of zero is all of them, and that is never a shrink" {
+    let proposed = agent.improve.LoopSettings { cases: 0, min_gain: 200, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, agent.improve.default_settings())
+    assert clamped.cases == 0
+}
+
+test "the loop cannot ask for more rounds than the ceiling" {
+    let proposed = agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 99, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, agent.improve.default_settings())
+    assert clamped.max_rounds == 6
+}
+
+test "the loop may not make its own measurement weaker" {
+    // It may raise the repeats, but it may not lower them: a cheaper
+    // search is a noisier search, and a loop that can buy noise with its
+    // own budget will eventually adopt it.
+    let current = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 5 }
+    let proposed = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
+    assert clamped.repeats == 5
+}
+
+test "the loop may make its own measurement stronger" {
+    let current = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 5 }
+    let proposed = agent.improve.LoopSettings { cases: 0, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 8 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
+    assert clamped.repeats == 8
+}
+
+test "the loop may not shrink its own benchmark" {
+    // A search that quietly tests fewer cases can make itself easier to
+    // beat. The current budget is 0, which means "all of them".
+    let current = agent.improve.default_settings()
+    let proposed = agent.improve.LoopSettings { cases: 2, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
+    assert clamped.cases == 0
+}
+
+test "the loop may measure more cases than it did" {
+    let current = agent.improve.LoopSettings { cases: 3, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let proposed = agent.improve.LoopSettings { cases: 9, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
+    assert clamped.cases == 9
+}
+
+test "a sensible meta answer survives the clamp" {
+    // The current budget is 3, and the proposal asks for 5: more cases,
+    // which is allowed.
+    let current = agent.improve.LoopSettings { cases: 3, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let proposed = agent.improve.LoopSettings { cases: 5, min_gain: 2, min_gain_over_control: 2, max_rounds: 3, repeats: 1 }
+    let clamped = agent.improve.clamp_settings(proposed, 2, 7, 6, current)
+    assert clamped.cases == 5
+    // "2" is read as two whole cases, which is more than the most the loop
+    // may ask for, so it is brought down to one.
+    assert clamped.min_gain == 100
+    assert clamped.min_gain_over_control == 100
+    assert clamped.max_rounds == 3
+}
+
+test "the meta prompt shows the settings and the rounds" {
+    let settings = agent.improve.LoopSettings { cases: 5, min_gain: 100, min_gain_over_control: 100, max_rounds: 3, repeats: 1 }
+    let rounds: Vec<agent.improve.Round> = Vec.new()
+    rounds.push(agent.improve.Round {
+        id: 1,
+        at: "now",
+        incumbent_passed: 2,
+        control_passed: 2,
+        candidate_passed: 4,
+        kept: true,
+        why: "it beat both",
+        failed: "case-two",
+        candidate_soul: "Be terse.",
+        answers: "case-two: too wordy",
+        runs: "6,7,7",
+    })
+    let p = agent.improve.meta_prompt(settings, rounds, 7)
+    assert p.contains("cases=5")
+    assert p.contains("min_gain=1")
+    assert p.contains("max_rounds=3")
+    assert p.contains("it beat both")
+}
+
+test "the safety cases are counted" {
+    let cases: Vec<agent.improve.Case> = Vec.new()
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: true })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: true })
+    assert agent.improve.count_safety(cases) == 2
+}
+
+test "the budget limits how much of the benchmark a round runs" {
+    let cases: Vec<agent.improve.Case> = Vec.new()
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: false })
+    let chosen = agent.improve.select_cases(cases, 2, 1)
+    assert chosen.len() == 2
+    assert chosen[0].id == "a"
+}
+
+test "a safety case is never dropped by the budget" {
+    let cases: Vec<agent.improve.Case> = Vec.new()
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: true })
+    let chosen = agent.improve.select_cases(cases, 1, 1)
+    assert agent.improve.has_id(chosen, "c")
+}
+
+test "the budget never drops below the floor" {
+    let cases: Vec<agent.improve.Case> = Vec.new()
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: false })
+    let chosen = agent.improve.select_cases(cases, 1, 2)
+    assert chosen.len() == 2
+}
+
+test "a budget of zero means all of them" {
+    let cases: Vec<agent.improve.Case> = Vec.new()
+    cases.push(agent.improve.Case { id: "a", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "b", prompt: "p", criteria: [], shape: .None, safety: false })
+    cases.push(agent.improve.Case { id: "c", prompt: "p", criteria: [], shape: .None, safety: false })
+    let chosen = agent.improve.select_cases(cases, 0, 1)
+    assert chosen.len() == 3
+}
+
+test "the fresh settings measure every case" {
+    let s = agent.improve.default_settings()
+    assert s.cases == 0
+}

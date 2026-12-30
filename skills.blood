@@ -1,0 +1,298 @@
+namespace agent.skills
+
+/// One skill the agent can use.
+@derive(std.Json, Eq, Show)
+pub struct Skill {
+    pub name: str
+    pub description: str
+    /// The body the agent is told when the skill is on.
+    pub body: str
+    /// Whether it is on.
+    pub enabled: bool
+    /// Where it came from: "local", "hub" or "bundled".
+    pub provenance: str
+}
+
+/// A place to look for skills.
+///
+/// The agent reads skills from every agent on this machine: its own
+/// library, Claude's, OpenClaw's, and the shared one the other coding
+/// agents use. They are all the same shape - a SKILL.md with YAML front
+/// matter - but they live in different places, and a skill from one of
+/// them may have files beside it.
+@derive(std.Json, Eq, Show)
+pub struct Root {
+    /// What to call it: "hermes", "claude", "openclaw".
+    pub name: str
+    /// Where it is.
+    pub dir: str
+}
+
+/// A skill found in a root.
+@derive(std.Json, Eq, Show)
+pub struct Found {
+    /// The root it came from.
+    pub root: str
+    /// The file it is in.
+    pub path: str
+}
+
+/// Every skill file in every root.
+///
+/// A skill name that appears in two roots is two skills with the same
+/// name, and the first root wins - the roots are in order of preference,
+/// and the agent's own library comes first. The other one is still found
+/// and still listed, with its root named, because a person looking at
+/// the list needs to know which file they are looking at.
+pub fn all(roots: Vec<Root>) -> Vec<Found> needs { std.sys.Fs } {
+    let out: Vec<Found> = Vec.new()
+    for root in roots {
+        let here = paths(root.dir)
+        for path in here {
+            out.push(Found { root: root.name.clone(), path: path.clone() })
+        }
+    }
+    out
+}
+
+/// The name of a skill, as it is written in the file.
+pub fn name_of(path: str) -> str needs { std.sys.Fs } {
+    let skill = match try { read(path)? } catch { std.NotFound { .. } => return "" } {
+        .Some(s) => s,
+        .None => return "",
+    }
+    skill.name
+}
+
+/// The files that sit beside a skill.
+///
+/// A skill is often more than its instructions: a Hermes skill may have
+/// references and scripts beside it, and a Claude or OpenClaw skill may
+/// have the same. They are listed so the agent knows they are there -
+/// it can read them with read_file.
+pub fn supporting_files(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let dir = std.path.parent(path) ?? return out
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
+    for entry in entries {
+        if entry.kind == std.sys.FileKind.Dir {
+            continue
+        }
+        if entry.name == "SKILL.md" {
+            continue
+        }
+        out.push("${dir}/${entry.name}")
+    }
+    out
+}
+
+/// Write a skill: a name, a description and a body.
+///
+/// The file is the Hermes shape - markdown with a YAML front matter block -
+/// so a skill written here is a skill the Hermes agent can read too, and a
+/// skill written for Hermes works here.
+///
+/// The name becomes a directory name, so a name that could reach outside
+/// the skills directory is refused rather than cleaned up. A skill that
+/// lands somewhere unexpected is worse than no skill.
+pub fn write(dir: str, skill: NewSkill) -> Option<str> needs { std.sys.Fs } {
+    let name = skill.name
+    let description = skill.description
+    let body = skill.body
+    let safe = safe_name(name)
+    if safe.len() == 0 {
+        return .None
+    }
+    let dir_path = "${dir}/${safe}"
+    let _made = try { std.sys.Fs.make_dir_all(dir_path)? } catch { std.sys.IoError { .. } => return .None }
+    let path = "${dir_path}/SKILL.md"
+    // The description goes on one line: a newline in it would end the
+    // front matter early and the skill would be read as a different one.
+    let one_line = std.text.join(std.text.split(description, "\n"), " ")
+    let text = "---\nname: ${safe}\ndescription: ${one_line}\n---\n\n${body}"
+    let _wrote = try { std.sys.write_text(path, text)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(path)
+}
+
+/// A skill to write.
+///
+/// The parts are grouped rather than passed as separate strings: three
+/// adjacent strings are easy to transpose at a call site, and a skill with
+/// its description in its body is a skill nobody can read.
+pub struct NewSkill {
+    /// The name, which becomes a directory name.
+    pub name: str
+    /// One line: what the skill is for and when to use it.
+    pub description: str
+    /// The instructions themselves.
+    pub body: str
+}
+
+/// A name that is safe to use as a directory name, or empty if it is not.
+pub fn safe_name(name: str) -> str {
+    let trimmed = std.text.trim(name)
+    if trimmed.len() == 0 {
+        return ""
+    }
+    if std.text.contains(trimmed, "/") {
+        return ""
+    }
+    if std.text.contains(trimmed, "\\") {
+        return ""
+    }
+    if std.text.contains(trimmed, "..") {
+        return ""
+    }
+    trimmed
+}
+
+/// The front matter of a skill file, in the shape Hermes writes it.
+///
+/// Hermes skills are markdown with a YAML front matter block. The agent
+/// reads the same files, so a skill written for Hermes works here.
+@derive(std.Json)
+struct FrontMatter {
+    name: Option<str>
+    description: Option<str>
+}
+
+/// Read a skill file: its name, its description and its body.
+///
+/// The front matter is `---` delimited YAML at the top of the file. Only
+/// `name` and `description` are read; the rest of the front matter is
+/// skipped, because a skill is instructions, not configuration.
+pub fn read(path: str) -> Option<Skill> needs { std.sys.Fs } fails { std.NotFound } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    .Some(parse(text, provenance_of(path))?)
+}
+
+/// Read a skill from its text.
+pub fn parse(text: str, provenance: str) -> Skill fails { std.NotFound } {
+    let trimmed = std.text.trim(text)
+    if !std.text.starts_with(trimmed, "---") {
+        return Skill {
+            name: "",
+            description: "",
+            body: trimmed,
+            enabled: false,
+            provenance: provenance.clone(),
+        }
+    }
+    // Skip the opening fence, then read until the closing one.
+    let after_open = std.text.find(trimmed, "\n")?
+    let rest = trimmed[after_open + 1..trimmed.len()]
+    let end = std.text.find(rest, "\n---")?
+    let front = rest[0..end]
+    let body_start = end + 4
+    let body = if body_start < rest.len() { std.text.trim(rest[body_start..rest.len()]) } else { "" }
+    let name = yaml_value(front, "name")
+    let description = yaml_value(front, "description")
+    Skill {
+        name: name,
+        description: description,
+        body: body,
+        enabled: false,
+        provenance: provenance.clone(),
+    }
+}
+
+/// One value from a YAML front matter block.
+///
+/// The value is everything after the colon on the line, with the quotes and
+/// the trailing spaces taken off. A skill's front matter is flat, so a full
+/// YAML parser would be more machinery than the job needs.
+pub fn yaml_value(front: str, key: str) -> str fails { } {
+    let needle = "${key}:"
+    let at = 0u64
+    while at < front.len() {
+        let line_end = try { std.text.find_from(front, "\n", at)? } catch { std.NotFound { .. } => front.len() }
+        let line = front[at..line_end]
+        if std.text.starts_with(line, needle) {
+            let value = std.text.trim(line[needle.len()..line.len()])
+            if value.len() >= 2 {
+                let first = std.text.byte(value, 0)
+                let last = std.text.byte(value, value.len() - 1)
+                if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+                    return value[1..value.len() - 1].clone()
+                }
+            }
+            return value
+        }
+        at = line_end + 1
+    }
+    ""
+}
+
+/// Where a skill came from, judged by its path.
+pub fn provenance_of(path: str) -> str {
+    if std.text.contains(path, "/hub/") {
+        return "hub"
+    }
+    if std.text.contains(path, "/bundled/") {
+        return "bundled"
+    }
+    "local"
+}
+
+/// The skill files under a directory.
+///
+/// A skills directory may be flat (`<dir>/<skill>/SKILL.md`) or grouped by
+/// category (`<dir>/<category>/<skill>/SKILL.md`), and the Hermes library is
+/// the second. Both are walked, so pointing the agent at either works.
+pub fn paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let found = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
+    for entry in found {
+        let here = "${dir}/${entry.name}"
+        let direct = "${here}/SKILL.md"
+        // The file is looked for before the kind is examined. A skill
+        // directory is often a symlink - OpenClaw's plugin skills are -
+        // and a symlink is not a directory until something reads through
+        // it, so asking the kind first would skip every one of them.
+        if try { std.sys.Fs.exists(direct)? } catch { std.sys.IoError { .. } => false } {
+            out.push(direct)
+            continue
+        }
+        if entry.kind != std.sys.FileKind.Dir {
+            continue
+        }
+        let inner = try { std.sys.Fs.list(here)? } catch { std.sys.IoError { .. } => continue }
+        for sub in inner {
+            let nested = "${here}/${sub.name}/SKILL.md"
+            if try { std.sys.Fs.exists(nested)? } catch { std.sys.IoError { .. } => false } {
+                out.push(nested)
+            }
+        }
+    }
+    out
+}
+
+/// The skills that are on, as the instructions the agent is given.
+///
+/// A skill is a set of instructions. When it is on, its body goes into the
+/// system prompt; when it is off, the agent does not know it exists.
+pub fn instructions(skills: Vec<Skill>) -> str {
+    let on: Vec<Skill> = Vec.new()
+    for s in skills {
+        if s.enabled {
+            on.push(s.clone())
+        }
+    }
+    if on.len() == 0 {
+        return ""
+    }
+    let out = std.text.Builder.new()
+    out.push_str("Skills:\n")
+    for s in on {
+        out.push_str("\n## ")
+        if s.name.len() > 0 {
+            out.push_str(s.name)
+        } else {
+            out.push_str("a skill")
+        }
+        out.push_str("\n")
+        out.push_str(s.body)
+        out.push_str("\n")
+    }
+    out.to_str()
+}

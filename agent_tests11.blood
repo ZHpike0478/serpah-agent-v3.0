@@ -1,0 +1,57 @@
+namespace agent_tests11
+
+// The tests for the shell: the agent runs commands by putting them in a
+// batch file and letting cmd.exe run that file.
+//
+// The trap these guard against is Windows' own: cmd.exe reads a forward
+// slash in a path as the start of a SWITCH. A relative path written with
+// a forward slash - "data/seraph-agent-cmd-x.cmd" - is therefore read
+// as the command "data" with the switch "/seraph-agent-cmd-x.cmd",
+// and cmd.exe says:
+//
+//   'data' is not recognized as an internal or external command
+//
+// which looks like a broken PATH or a missing program, and is neither.
+
+/// The path a command's batch file is given.
+///
+/// It has to be a path cmd.exe can read: full, and with backslashes.
+priv fn command_path(dir: str, stamp: str) -> str {
+    agent.exec.command_path(dir, stamp)
+}
+
+test "the batch file's path is one cmd.exe can read" {
+    // A relative data directory is the DEFAULT, so this is the shape
+    // that actually breaks.
+    let p = command_path("data", "2026-12-30-19-30-00")
+    assert !p.contains("/")
+    assert p.contains("seraph-agent-cmd-2026-12-30-19-30-00.cmd")
+}
+
+test "an absolute data directory keeps its drive letter" {
+    let p = command_path(r"C:\Users\steph\seraph-agent\data", "2026-12-30-19-30-00")
+    assert p.starts_with(r"C:\Users\steph\seraph-agent\data")
+    assert p.ends_with(r"seraph-agent-cmd-2026-12-30-19-30-00.cmd")
+    assert !p.contains("/")
+}
+
+test "the source command's path is one cmd.exe can read too" {
+    let p = agent.exec.windows_path(std.path.join("data", "seraph-agent-source.cmd"))
+    assert !p.contains("/")
+    assert p.ends_with("seraph-agent-source.cmd")
+}
+
+/// The whole point: a command has to actually RUN.
+test "a command runs and its output comes back" {
+    provide { std.sys.Host } {
+        let run = agent.exec.run_in_batch(agent.exec.Batch {
+            shell: "C:\\Windows\\System32\\cmd.exe",
+            temp: agent.exec.command_path("data", "test"),
+            command: "echo HELLO_FROM_THE_TEST",
+            path_line: "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n",
+        })
+        assert run.failed_to_start == false
+        assert run.text.contains("HELLO_FROM_THE_TEST")
+        assert run.code == 0
+    }
+}

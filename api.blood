@@ -1,0 +1,1442 @@
+namespace agent.api
+
+/// The agent's view of the world.
+pub struct State {
+    /// The model endpoint.
+    pub base: str
+    /// The API key.
+    pub key: str
+    /// The model to use.
+    pub model: str
+    /// Where the conversations live.
+    pub session_db: str
+    /// Where the long-term memory lives.
+    pub mem_db: str
+    /// The agent's name.
+    pub name: str
+    /// The shell the run_command tool uses.
+    pub shell: str
+    /// Where the scheduled jobs live.
+    pub cron_db: str
+    /// Where the delivered results live.
+    pub inbox_db: str
+    /// Where the artifacts live.
+    pub artifact_db: str
+    /// Where the agent's own settings live.
+    pub config_db: str
+    /// Where the skills are read from.
+    pub skill_roots: Vec<agent.skills.Root>
+    /// Where the speech-to-text engine is.
+    pub voice_url: str
+    /// The other places the agent can find memories.
+    pub sources: Vec<agent.sources.Source>
+    /// The toolsets that are on.
+    pub toolsets: Vec<str>
+    /// The skills that are on.
+    pub skills: Vec<str>
+    /// The agent's own instructions.
+    pub soul: str
+    /// The gate: "manual", "smart" or "off".
+    pub approvals_mode: str
+    /// Where the approvals waiting for a person live.
+    pub approval_db: str
+    /// Where the self-improvement loop keeps its rounds.
+    pub improve_db: str
+    /// The conversation the last turn belongs to.
+    pub session_id: str
+    /// Whether this machine is a Windows one.
+    pub is_windows: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionView {
+    pub id: str
+    pub title: str
+    pub created_at: str
+    pub updated_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MessageView {
+    pub id: u64
+    pub session_id: str
+    pub role: str
+    pub content: str
+    pub created_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FactView {
+    pub id: u64
+    pub text: str
+    pub created_at: str
+    /// The thing the fact is about.
+    pub about: str
+    /// The topic it belongs to.
+    pub context: str
+    /// What sort of thing it is.
+    pub kind: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ToolView {
+    /// The tool the agent has.
+    pub name: str
+    pub description: str
+    /// Whether the tool is on right now.
+    pub enabled: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatusView {
+    pub agent: str
+    pub model: str
+    pub tools: Vec<ToolView>
+    pub sessions: u64
+    pub facts: u64
+    /// How many results are waiting in the inbox.
+    pub unread: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TurnView {
+    pub session_id: str
+    pub reply: str
+    pub steps: Vec<str>
+    pub rounds: u64
+    pub prompt_tokens: u64
+    pub completion_tokens: u64
+    /// The approval waiting for a person, when the turn stopped for one.
+    pub pending_approval: Option<u64>
+    /// Why it stopped.
+    pub pending_reason: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewSession {
+    pub title: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChatRequest {
+    pub message: str
+    /// The shape the answer must be in: "number", "line", or nothing.
+    ///
+    /// The model is good at answering and only sometimes good at stopping
+    /// where it was told to stop. Naming the shape is what makes the
+    /// answer the shape - the runner holds it to it.
+    pub shape: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QueryRequest {
+    /// Which source to ask.
+    pub source: str
+    /// What to ask it.
+    pub question: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RememberRequest {
+    pub text: str
+    /// The thing the fact is about.
+    pub about: str
+    /// The topic it belongs to.
+    pub context: str
+    /// What sort of thing it is.
+    pub kind: str
+    /// The id of the fact this one replaces.
+    pub replaces: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ResultView {
+    pub result: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ToolsetView {
+    pub name: str
+    pub label: str
+    pub description: str
+    pub tools: Vec<str>
+    pub enabled: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SkillView {
+    pub name: str
+    pub description: str
+    pub enabled: bool
+    pub provenance: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CronJobView {
+    pub id: str
+    pub name: str
+    pub prompt: str
+    pub script: str
+    pub schedule: str
+    pub enabled: bool
+    pub model: str
+    pub deliver: str
+    pub last_run_at: str
+    pub next_run_at: str
+    pub last_status: str
+    pub last_error: str
+    pub failure_streak: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CronRunView {
+    pub id: u64
+    pub job_id: str
+    pub started_at: str
+    pub finished_at: str
+    pub status: str
+    pub output: str
+    pub error: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ArtifactView {
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub value: str
+    pub session_id: str
+    pub created_at: str
+    pub versions: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct InboxView {
+    pub id: u64
+    pub job_id: str
+    pub job_name: str
+    pub session_id: str
+    pub preview: str
+    pub delivered_at: str
+    pub unread: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ConfigView {
+    pub model: str
+    pub base: str
+    pub name: str
+    pub soul: str
+    pub toolsets: Vec<str>
+    pub skills: Vec<str>
+    pub memory_enabled: bool
+    pub memory_char_limit: u64
+    pub max_turns: u64
+    pub approvals_mode: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewCronJob {
+    pub name: str
+    pub prompt: Option<str>
+    pub script: Option<str>
+    pub schedule: str
+    pub enabled: Option<bool>
+    pub model: Option<str>
+    pub deliver: Option<str>
+}
+
+@derive(std.Json, Eq, Show, Copy)
+pub struct ToggleRequest {
+    pub enabled: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ApprovalView {
+    pub id: u64
+    pub session_id: str
+    pub tool: str
+    pub arguments: str
+    pub reason: str
+    pub status: str
+    pub created_at: str
+}
+
+/// A change to the agent's instructions.
+@derive(std.Json, Eq, Show)
+pub struct SoulChangeView {
+    pub id: u64
+    pub at: str
+    pub soul: str
+    pub replaced: str
+    pub why: str
+    pub round_id: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ImproveRoundView {
+    pub id: u64
+    pub at: str
+    /// The totals over the round's runs. The MEANS are in the "why".
+    pub incumbent_passed: u64
+    pub control_passed: u64
+    pub candidate_passed: u64
+    pub kept: bool
+    pub why: str
+    /// The cases the incumbent failed.
+    pub failed: str
+    /// The instructions the model proposed, so a rejected round can be
+    /// looked at instead of guessed at.
+    pub candidate_soul: str
+}
+
+/// An error the API answers with a status.
+pub struct AgentError {
+    pub detail: str
+}
+
+impl http.Status for AgentError {
+    fn status(_e: Self) -> u16 {
+        500
+    }
+}
+
+/// How many earlier messages of a conversation the model sees.
+///
+/// The whole conversation would grow without bound, and the agent that
+/// remembers everything is not the agent that answers the question.
+pub const HISTORY_LIMIT: u64 = 20
+
+/// The agent's HTTP surface.
+///
+/// The paths follow the shape Hermes Desktop uses, so a client written
+/// against one reads the other: `/api/status`, `/api/sessions`,
+/// `/api/memory`, `/api/tools`.
+@derive(http.Api)
+service Agent {
+    /// The agent's own page: a small interface for talking to it and
+    /// seeing what it knows.
+    ///
+    /// It is served from the same port as the API and talks to the same
+    /// API, so there is nothing here the API cannot do. The page is a way
+    /// to SEE and USE the agent, not a second way to run it.
+    @http.get(path: "/")
+    fn index() -> http.Response
+
+    /// The script that draws the orb.
+    @http.get(path: "/orb.js")
+    fn orb_script() -> http.Response
+
+    /// The orb as the page's favicon.
+    ///
+    /// A browser asks for /favicon.ico on its own, so that is the route
+    /// it gets. The page also names the theme's own file, so the favicon
+    /// is the colour of the theme that is on.
+    @http.get(path: "/favicon.ico")
+    fn favicon_default() -> http.Response
+
+    /// The favicon for one theme.
+    @http.get(path: "/favicon-light.ico")
+    fn favicon_light() -> http.Response
+
+    /// The favicon for the dark theme.
+    @http.get(path: "/favicon-dark.ico")
+    fn favicon_dark() -> http.Response
+
+    /// The favicon for the Jarvis theme.
+    @http.get(path: "/favicon-jarvis.ico")
+    fn favicon_jarvis() -> http.Response
+
+    /// The favicon for the HAL 9000 theme.
+    @http.get(path: "/favicon-hal.ico")
+    fn favicon_hal() -> http.Response
+
+    /// The favicon for the Ember theme.
+    @http.get(path: "/favicon-ember.ico")
+    fn favicon_ember() -> http.Response
+
+    /// Who the agent is, what it can do and what it knows.
+    @http.get(path: "/api/status")
+    fn status() -> StatusView
+
+    /// The tools the agent has.
+    @http.get(path: "/api/tools")
+    fn tools() -> Vec<ToolView>
+
+    /// Every conversation.
+    @http.get(path: "/api/sessions")
+    fn list_sessions() -> Vec<SessionView>
+
+    /// Start a conversation.
+    @http.post(path: "/api/sessions", status: 201)
+    @http.body(body)
+    fn create_session(body: NewSession) -> SessionView fails { AgentError }
+
+    /// One conversation.
+    @http.get(path: "/api/sessions/{id}")
+    fn get_session(id: str) -> SessionView fails { std.NotFound }
+
+    /// The messages of a conversation.
+    @http.get(path: "/api/sessions/{id}/messages")
+    fn messages(id: str) -> Vec<MessageView>
+
+    /// Say something to the agent.
+    @http.post(path: "/api/sessions/{id}/chat")
+    @http.body(body)
+    fn chat(id: str, body: ChatRequest) -> TurnView fails { std.NotFound, AgentError }
+
+    /// Everything the agent remembers.
+    @http.get(path: "/api/memory")
+    fn list_memory() -> Vec<FactView>
+
+    /// Tell the agent something to remember.
+    @http.post(path: "/api/memory", status: 201)
+    @http.body(body)
+    fn remember(body: RememberRequest) -> FactView fails { AgentError }
+
+    /// Forget one fact.
+    @http.delete(path: "/api/memory/{id}")
+    fn forget(id: str) -> ResultView fails { AgentError }
+
+    /// The agent's own settings.
+    @http.get(path: "/api/config")
+    fn get_config() -> ConfigView
+
+    /// Change the agent's own settings.
+    @http.put(path: "/api/config")
+    @http.body(body)
+    fn set_config(body: ConfigView) -> ConfigView fails { AgentError }
+
+    /// The toolsets, with their on/off state.
+    @http.get(path: "/api/tools/toolsets")
+    fn list_toolsets() -> Vec<ToolsetView>
+
+    /// Switch a toolset on or off.
+    @http.put(path: "/api/tools/toolsets/{name}")
+    @http.body(body)
+    fn toggle_toolset(name: str, body: ToggleRequest) -> ToolsetView fails { std.NotFound, AgentError }
+
+    /// Transcribe a recording.
+    ///
+    /// The recording comes from the page as base64 and goes to the local
+    /// speech-to-text engine, which runs on this machine. Nothing is sent
+    /// anywhere else.
+    @http.post(path: "/api/voice/transcribe")
+    @http.body(body)
+    fn transcribe_voice(body: agent.voice.Request) -> agent.voice.Transcript fails { AgentError }
+
+    /// The other places the agent can find memories.
+    @http.get(path: "/api/memory/sources")
+    fn memory_sources() -> Vec<agent.sources.Source>
+
+    /// Ask one of those places a question.
+    @http.post(path: "/api/memory/query")
+    @http.body(body)
+    fn memory_query(body: QueryRequest) -> agent.sources.Answer
+
+    /// The skills the agent can use.
+    @http.get(path: "/api/skills")
+    fn list_skills() -> Vec<SkillView>
+
+    /// Switch a skill on or off.
+    @http.put(path: "/api/skills/toggle")
+    @http.query_params(name: "name", enabled: "enabled")
+    fn toggle_skill(name: str, enabled: bool) -> SkillView fails { std.NotFound, AgentError }
+
+    /// Every scheduled job.
+    @http.get(path: "/api/cron/jobs")
+    fn list_cron_jobs() -> Vec<CronJobView>
+
+    /// Schedule something.
+    @http.post(path: "/api/cron/jobs", status: 201)
+    @http.body(body)
+    fn create_cron_job(body: NewCronJob) -> CronJobView fails { AgentError }
+
+    /// One scheduled job.
+    @http.get(path: "/api/cron/jobs/{id}")
+    fn get_cron_job(id: str) -> CronJobView fails { std.NotFound }
+
+    /// Switch a job on or off.
+    @http.put(path: "/api/cron/jobs/{id}")
+    @http.body(body)
+    fn toggle_cron_job(id: str, body: ToggleRequest) -> CronJobView fails { std.NotFound, AgentError }
+
+    /// Remove a job.
+    @http.delete(path: "/api/cron/jobs/{id}")
+    fn delete_cron_job(id: str) -> ResultView fails { std.NotFound, AgentError }
+
+    /// A job's runs.
+    @http.get(path: "/api/cron/jobs/{id}/runs")
+    fn cron_job_runs(id: str) -> Vec<CronRunView>
+
+    /// Everything the agent produced.
+    @http.get(path: "/api/artifacts")
+    fn list_artifacts() -> Vec<ArtifactView>
+
+    /// What one conversation produced.
+    @http.get(path: "/api/sessions/{id}/artifacts")
+    fn session_artifacts(id: str) -> Vec<ArtifactView>
+
+    /// What arrived while nobody was watching.
+    @http.get(path: "/api/inbox")
+    fn list_inbox() -> Vec<InboxView>
+
+    /// Mark one inbox item as read.
+    @http.post(path: "/api/inbox/{id}/read")
+    fn read_inbox(id: str) -> ResultView fails { AgentError }
+
+    /// The tool calls waiting for a person.
+    @http.get(path: "/api/approvals")
+    fn list_approvals() -> Vec<ApprovalView>
+
+    /// Approve a waiting tool call and let the agent carry on.
+    @http.post(path: "/api/approvals/{id}/approve")
+    fn approve(id: str) -> TurnView fails { std.NotFound, AgentError }
+
+    /// Refuse a waiting tool call and let the agent carry on.
+    @http.post(path: "/api/approvals/{id}/deny")
+    fn deny(id: str) -> TurnView fails { std.NotFound, AgentError }
+
+    /// The rounds of the self-improvement loop.
+    @http.get(path: "/api/improve/rounds")
+    fn list_improve_rounds() -> Vec<ImproveRoundView>
+
+    /// The changes made to the agent's instructions.
+    @http.get(path: "/api/soul")
+    fn list_soul_changes() -> Vec<SoulChangeView>
+
+    /// Put the previous instructions back.
+    @http.post(path: "/api/soul/rollback")
+    fn rollback_soul() -> SoulChangeView fails { AgentError }
+}
+
+/// The state a fresh agent starts with.
+///
+/// The API layer and the command line both build their state here, so the
+/// defaults live in one place.
+pub fn default_state() -> State {
+    State {
+        base: "https://ollama.com/v1",
+        key: "",
+        model: "gemma4:31b",
+        session_db: "data/sessions.sqlite",
+        mem_db: "data/memory.sqlite",
+        name: "Seraph Agent",
+        shell: "cmd.exe",
+        cron_db: "data/cron.sqlite",
+        inbox_db: "data/inbox.sqlite",
+        artifact_db: "data/artifacts.sqlite",
+        config_db: "data/config.sqlite",
+        skill_roots: [],
+        voice_url: "http://127.0.0.1:3900",
+        sources: [],
+        toolsets: ["files", "shell", "memory", "skills", "extend"],
+        skills: [],
+        soul: "",
+        approvals_mode: "manual",
+        approval_db: "data/approvals.sqlite",
+        improve_db: "data/improve.sqlite",
+        session_id: "",
+        is_windows: false,
+    }
+}
+
+/// The shared state for a configured agent.
+pub fn shared_state(move state: State) -> std.sync.Shared<std.sync.Mutex<State>> {
+    std.sync.Shared.new_mutex<State>(state)
+}
+
+/// A copy of the state, taken out from under the lock.
+priv fn snapshot(state: std.sync.Shared<std.sync.Mutex<State>>) -> State {
+    std.sync.Shared.with_mutex(state, { st =>
+        State {
+            base: st.base.clone(),
+            key: st.key.clone(),
+            model: st.model.clone(),
+            session_db: st.session_db.clone(),
+            mem_db: st.mem_db.clone(),
+            name: st.name.clone(),
+            shell: st.shell.clone(),
+            cron_db: st.cron_db.clone(),
+            inbox_db: st.inbox_db.clone(),
+            artifact_db: st.artifact_db.clone(),
+            config_db: st.config_db.clone(),
+            skill_roots: st.skill_roots.clone(),
+            voice_url: st.voice_url.clone(),
+            sources: st.sources.clone(),
+            toolsets: st.toolsets.clone(),
+            skills: st.skills.clone(),
+            soul: st.soul.clone(),
+            approvals_mode: st.approvals_mode.clone(),
+            approval_db: st.approval_db.clone(),
+            improve_db: st.improve_db.clone(),
+            session_id: st.session_id.clone(),
+            is_windows: st.is_windows,
+        }
+    })
+}
+
+/// The tools the agent has, as the API shows them.
+priv fn tool_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<ToolView> {
+    let out: Vec<ToolView> = Vec.new()
+    let s = snapshot(state)
+    let allowed = agent.toolsets.allowed_tools(agent.toolsets.apply(agent.toolsets.catalogue(), s.toolsets))
+    let list = try { agent.tools.catalogue()? } catch { std.json.Bad { .. } => return out }
+    for t in list {
+        out.push(ToolView {
+            name: t.name.clone(),
+            description: t.description.clone(),
+            enabled: allowed.contains(t.name.clone()),
+        })
+    }
+    out
+}
+
+/// One conversation, if it exists and the store can be read.
+priv fn find_session(state: std.sync.Shared<std.sync.Mutex<State>>, id: str) -> Option<agent.sessions.Session> needs { std.sys.Fs } {
+    let s = snapshot(state)
+    try { agent.sessions.get(s.session_db, id)? } catch { e => .None }
+}
+
+/// The conversations, or an empty list if the store cannot be read.
+priv fn session_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SessionView> needs { std.sys.Fs } {
+    let out: Vec<SessionView> = Vec.new()
+    let s = snapshot(state)
+    let list = try { agent.sessions.list(s.session_db)? } catch { e => return out }
+    for item in list {
+        out.push(SessionView {
+            id: item.id.clone(),
+            title: item.title.clone(),
+            created_at: item.created_at.clone(),
+            updated_at: item.updated_at.clone(),
+        })
+    }
+    out
+}
+
+/// The messages of a conversation, or an empty list if the store cannot be read.
+priv fn message_views(state: std.sync.Shared<std.sync.Mutex<State>>, id: str) -> Vec<MessageView> needs { std.sys.Fs } {
+    let out: Vec<MessageView> = Vec.new()
+    let s = snapshot(state)
+    let list = try { agent.sessions.messages(s.session_db, id)? } catch { e => return out }
+    for m in list {
+        out.push(MessageView {
+            id: m.id,
+            session_id: m.session_id.clone(),
+            role: m.role.clone(),
+            content: m.content.clone(),
+            created_at: m.created_at.clone(),
+        })
+    }
+    out
+}
+
+/// The remembered facts, or an empty list if the store cannot be read.
+priv fn fact_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<FactView> needs { std.sys.Fs } {
+    let out: Vec<FactView> = Vec.new()
+    let s = snapshot(state)
+    let list = try { agent.memory.all(s.mem_db)? } catch { e => return out }
+    for f in list {
+        out.push(FactView {
+            id: f.id,
+            text: f.text.clone(),
+            created_at: f.created_at.clone(),
+            about: f.about.clone(),
+            context: f.context.clone(),
+            kind: f.kind.clone(),
+        })
+    }
+    out
+}
+
+/// The agent's settings, as the API shows them.
+priv fn config_view(state: std.sync.Shared<std.sync.Mutex<State>>) -> ConfigView needs { std.sys.Fs } {
+    let s = snapshot(state)
+    let settings = try { agent.config.load(s.config_db)? } catch { e => agent.config.defaults() }
+    ConfigView {
+        model: settings.model.clone(),
+        base: settings.base.clone(),
+        name: settings.name.clone(),
+        soul: settings.soul.clone(),
+        toolsets: settings.toolsets.clone(),
+        skills: settings.skills.clone(),
+        memory_enabled: settings.memory_enabled,
+        memory_char_limit: settings.memory_char_limit,
+        max_turns: settings.max_turns,
+        approvals_mode: settings.approvals_mode.clone(),
+    }
+}
+
+/// The toolsets, as the API shows them.
+priv fn toolset_views(sets: Vec<agent.toolsets.Toolset>) -> Vec<ToolsetView> {
+    let out: Vec<ToolsetView> = Vec.new()
+    for s in sets {
+        out.push(ToolsetView {
+            name: s.name.clone(),
+            label: s.label.clone(),
+            description: s.description.clone(),
+            tools: s.tools.clone(),
+            enabled: s.enabled,
+        })
+    }
+    out
+}
+
+/// A job, as the API shows it.
+priv fn cron_view(j: agent.cron.Job) -> CronJobView {
+    CronJobView {
+        id: j.id.clone(),
+        name: j.name.clone(),
+        prompt: j.prompt.clone(),
+        script: j.script.clone(),
+        schedule: j.schedule.clone(),
+        enabled: j.enabled,
+        model: j.model.clone(),
+        deliver: j.deliver.clone(),
+        last_run_at: j.last_run_at.clone(),
+        next_run_at: j.next_run_at.clone(),
+        last_status: j.last_status.clone(),
+        last_error: j.last_error.clone(),
+        failure_streak: j.failure_streak,
+    }
+}
+
+/// The skills the agent can see, as the API shows them.
+///
+/// The skills come from the directory the agent was pointed at. A skill that
+/// is on is marked on; one that is off is still listed, because a person
+/// needs to see what they could turn on.
+/// The other places the agent can find memories.
+/// The orb, as a data URI, so the page needs no second request.
+///
+/// If the file is not there the page still works; it just has no orb.
+/// The script that draws the orb, served as a file of its own.
+///
+/// It is JavaScript rather than part of the page's inline script,
+/// because it is long and because it is easier to read in a file.
+fn orb_script() -> str needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded("assets/orb.js", 1048576)? } catch { std.sys.IoError { .. } => return "" }
+    let text = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => return "" }
+    text
+}
+
+/// The favicon file for one theme, as bytes.
+///
+/// The pictures live in assets/, drawn from the orb itself. An empty
+/// result means the file is not there, and the page falls back to the
+/// browser's own icon rather than showing a broken one.
+fn favicon_bytes(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    let path = "assets/${name}"
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return Vec.new() }
+}
+
+/// The favicon for one theme, as a response.
+///
+/// The orb is drawn on a canvas, so a favicon has to be a picture of it.
+/// One per theme, because the orb takes its colour from the theme, and
+/// the page can be in any of the five.
+///
+/// The file is read from disk rather than drawn here: a canvas needs a
+/// browser, and the picture is already there.
+fn favicon_response(name: str) -> http.Response needs { std.sys.Fs } {
+    let body = favicon_bytes(name)
+    if body.len() == 0 {
+        return http.Response.empty(404)
+    }
+    http.Response.with_content_type(http.Response.bytes(200, body), "image/x-icon")
+}
+
+priv fn sources_view(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<agent.sources.Source> {
+    let s = snapshot(state)
+    s.sources
+}
+
+/// Ask one of those places a question.
+priv fn query_source(state: std.sync.Shared<std.sync.Mutex<State>>, body: QueryRequest) -> agent.sources.Answer needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let s = snapshot(state)
+    for source in s.sources.clone() {
+        if source.name == body.source {
+            return agent.sources.query(source, body.question, s.shell.clone(), std.path.parent(s.mem_db) ?? ".")
+        }
+    }
+    agent.sources.Answer { hits: Vec.new(), note: "there is no memory source called ${body.source}" }
+}
+
+priv fn skill_views(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<SkillView> needs { std.sys.Fs } {
+    let out: Vec<SkillView> = Vec.new()
+    let s = snapshot(state)
+    for found in agent.skills.all(s.skill_roots) {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
+            .Some(sk) => sk,
+            .None => continue,
+        }
+        if skill.name.len() == 0 {
+            continue
+        }
+        out.push(SkillView {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            enabled: s.skills.contains(skill.name.clone()),
+            provenance: found.root.clone(),
+        })
+    }
+    out
+}
+
+/// The enabled skills, read from a directory.
+///
+/// A skill is on when its name is in the list, so the list is what the
+/// agent has been told it may use.
+pub fn skill_list(roots: Vec<agent.skills.Root>, names: Vec<str>) -> Vec<agent.skills.Skill> needs { std.sys.Fs } {
+    let skills: Vec<agent.skills.Skill> = Vec.new()
+    for found in agent.skills.all(roots) {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
+            .Some(sk) => sk,
+            .None => continue,
+        }
+        if skill.name.len() == 0 {
+            continue
+        }
+        if names.contains(skill.name.clone()) {
+            // The skill is on, so it is marked on before its instructions are
+            // collected: `instructions` keeps only the enabled ones.
+            let on = skill
+            on.enabled = true
+            skills.push(on)
+        }
+    }
+    skills
+}
+
+/// The instructions the enabled skills give the agent.
+pub fn skill_instructions(state: std.sync.Shared<std.sync.Mutex<State>>) -> str needs { std.sys.Fs } {
+    let s = snapshot(state)
+    agent.skills.instructions(skill_list(s.skill_roots, s.skills))
+}
+
+/// The layer that answers the API.
+layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+
+    fn index() -> http.Response {
+        http.Response.html(200, http.SafeHtml.raw_trusted(agent.web.page()))
+    }
+
+    /// The script that draws the orb.
+    fn orb_script() -> http.Response {
+        let body = orb_script()
+        http.Response.with_content_type(http.Response.ok(body), "application/javascript")
+    }
+
+    /// The favicon a browser asks for by itself.
+    fn favicon_default() -> http.Response {
+        favicon_response("favicon.ico")
+    }
+
+    /// The favicon for the light theme.
+    fn favicon_light() -> http.Response {
+        favicon_response("favicon-light.ico")
+    }
+
+    /// The favicon for the dark theme.
+    fn favicon_dark() -> http.Response {
+        favicon_response("favicon-dark.ico")
+    }
+
+    /// The favicon for the Jarvis theme.
+    fn favicon_jarvis() -> http.Response {
+        favicon_response("favicon-jarvis.ico")
+    }
+
+    /// The favicon for the HAL 9000 theme.
+    fn favicon_hal() -> http.Response {
+        favicon_response("favicon-hal.ico")
+    }
+
+    /// The favicon for the Ember theme.
+    fn favicon_ember() -> http.Response {
+        favicon_response("favicon-ember.ico")
+    }
+
+    /// Transcribe a recording.
+    ///
+    /// The engine is on this machine. If it is not running, the recording
+    /// cannot be transcribed, and saying so is better than a decoder
+    /// error from somewhere else.
+    fn transcribe_voice(body: agent.voice.Request) -> agent.voice.Transcript fails { AgentError } {
+        let s = snapshot(state)
+        if s.voice_url.len() == 0 {
+            fail AgentError { detail: "no speech-to-text engine is configured" }
+        }
+        try { agent.voice.transcribe(s.voice_url, body)? } catch {
+            http.ClientError.Request { .. } => fail AgentError { detail: "the speech-to-text engine could not be reached" },
+            http.ClientError.Response { .. } => fail AgentError { detail: "the speech-to-text engine did not accept the recording" },
+            std.json.Bad { .. } => fail AgentError { detail: "the speech-to-text engine answered with something unreadable" },
+            std.Malformed { .. } => fail AgentError { detail: "the recording was not valid base64" },
+            e => fail AgentError { detail: "the recording could not be transcribed" },
+        }
+    }
+
+    fn status() -> StatusView {
+        let s = snapshot(state)
+        let sessions = session_views(state).len()
+        let facts = fact_views(state).len()
+        let unread = try { agent.inbox.unread_count(s.inbox_db)? } catch { e => 0 }
+        StatusView {
+            agent: s.name,
+            model: s.model,
+            tools: tool_views(state),
+            sessions: sessions,
+            facts: facts,
+            unread: unread,
+        }
+    }
+
+    fn tools() -> Vec<ToolView> {
+        tool_views(state)
+    }
+
+    fn list_sessions() -> Vec<SessionView> {
+        session_views(state)
+    }
+
+    fn create_session(body: NewSession) -> SessionView fails { AgentError } {
+        let s = snapshot(state)
+        let title = match body.title {
+            .Some(t) => t.clone(),
+            .None => "New session",
+        }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let id = now.replace(":", "").replace("-", "")
+        let created = try { agent.sessions.create(s.session_db, agent.sessions.NewSession { id: id, title: title, now: now })? } catch {
+            _ => fail AgentError { detail: "could not create the session" },
+        }
+        SessionView {
+            id: created.id,
+            title: created.title,
+            created_at: created.created_at,
+            updated_at: created.updated_at,
+        }
+    }
+
+    fn get_session(id: str) -> SessionView fails { std.NotFound } {
+        let found = match find_session(state, id) {
+            .Some(f) => f,
+            .None => fail std.NotFound {},
+        }
+        SessionView {
+            id: found.id,
+            title: found.title,
+            created_at: found.created_at,
+            updated_at: found.updated_at,
+        }
+    }
+
+    fn messages(id: str) -> Vec<MessageView> {
+        message_views(state, id)
+    }
+
+    fn chat(id: str, body: ChatRequest) -> TurnView fails { std.NotFound, AgentError } {
+        let s = snapshot(state)
+        if find_session(state, id) is .None {
+            fail std.NotFound {}
+        }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        // The history is read BEFORE this message is recorded, so the model
+        // is not shown the same message twice.
+        let history = try { agent.sessions.history(s.session_db, id, HISTORY_LIMIT)? } catch {
+            _ => fail AgentError { detail: "could not read the conversation" },
+        }
+        try { agent.sessions.append(s.session_db, agent.sessions.NewMessage { session_id: id.clone(), role: "user", content: body.message.clone(), now: now.clone() })? } catch {
+            _ => fail AgentError { detail: "could not record the message" },
+        }
+        let cfg = agent.runner.Config {
+            base: s.base.clone(),
+            key: s.key.clone(),
+            model: s.model.clone(),
+            mem_path: s.mem_db.clone(),
+            name: s.name.clone(),
+            shell: s.shell.clone(),
+            soul: s.soul.clone(),
+            skills: skill_instructions(state),
+            toolsets: s.toolsets.clone(),
+            artifact_db: s.artifact_db.clone(),
+            session_id: id.clone(),
+            shape: match body.shape {
+                .Some(v) => v.clone(),
+                .None => "",
+            },
+            sources: s.sources.clone(),
+            mem_source: "",
+            config_db: s.config_db.clone(),
+            skill_roots: s.skill_roots.clone(),
+            is_windows: s.is_windows,
+            approvals_mode: s.approvals_mode.clone(),
+            approval_db: s.approval_db.clone(),
+        }
+        let turn = try { agent.runner.run(cfg, body.message, now, history)? } catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+                fail AgentError { detail: "the model could not be reached" }
+            },
+            std.json.Bad { .. } => fail AgentError { detail: "the model sent an answer this agent could not read" },
+            _ => fail AgentError { detail: "the turn failed" },
+        }
+        // A turn that stopped for an approval has no answer yet, so nothing
+        // is recorded as one. The conversation is in the approval.
+        if turn.pending_approval is .None {
+            try { agent.sessions.append(s.session_db, agent.sessions.NewMessage { session_id: id.clone(), role: "assistant", content: turn.text.clone(), now: now })? } catch {
+                _ => fail AgentError { detail: "could not record the answer" },
+            }
+        }
+        TurnView {
+            session_id: id.clone(),
+            reply: turn.text.clone(),
+            steps: turn.steps.clone(),
+            rounds: turn.rounds,
+            prompt_tokens: turn.prompt_tokens,
+            completion_tokens: turn.completion_tokens,
+            pending_approval: turn.pending_approval,
+            pending_reason: turn.pending_reason.clone(),
+        }
+    }
+
+    fn list_memory() -> Vec<FactView> {
+        fact_views(state)
+    }
+
+    fn remember(body: RememberRequest) -> FactView fails { AgentError } {
+        let s = snapshot(state)
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let fact = agent.memory.NewFact {
+            text: body.text.clone(),
+            about: body.about.clone(),
+            kind: body.kind.clone(),
+            context: body.context.clone(),
+            session_id: "api",
+            created_at: now.clone(),
+            replaces: body.replaces,
+        }
+        let id = try { agent.memory.remember(s.mem_db, fact)? } catch {
+            _ => fail AgentError { detail: "could not store the fact" },
+        }
+        FactView {
+            id: id,
+            text: body.text.clone(),
+            created_at: now,
+            about: body.about.clone(),
+            context: body.context.clone(),
+            kind: body.kind.clone(),
+        }
+    }
+
+    fn forget(id: str) -> ResultView fails { AgentError } {
+        let s = snapshot(state)
+        let parsed = std.num.parse_u64(id) ?? 0
+        let n = try { agent.memory.forget(s.mem_db, parsed)? } catch {
+            _ => fail AgentError { detail: "could not forget the fact" },
+        }
+        ResultView { result: "forgot ${n} fact(s)" }
+    }
+
+    fn get_config() -> ConfigView {
+        config_view(state)
+    }
+
+    fn set_config(body: ConfigView) -> ConfigView fails { AgentError } {
+        let s = snapshot(state)
+        let settings = agent.config.Settings {
+            model: body.model.clone(),
+            base: body.base.clone(),
+            name: body.name.clone(),
+            soul: body.soul.clone(),
+            toolsets: body.toolsets.clone(),
+            skills: body.skills.clone(),
+            memory_enabled: body.memory_enabled,
+            memory_char_limit: body.memory_char_limit,
+            max_turns: body.max_turns,
+            approvals_mode: body.approvals_mode.clone(),
+        }
+        try { agent.config.save(s.config_db, settings)? } catch {
+            _ => fail AgentError { detail: "could not save the settings" },
+        }
+        // The saved settings are what the agent uses from now on.
+        std.sync.Shared.with_mutex(state, { st =>
+            st.model = body.model.clone()
+            st.base = body.base.clone()
+            st.name = body.name.clone()
+            st.toolsets = body.toolsets.clone()
+            st.skills = body.skills.clone()
+            st.approvals_mode = body.approvals_mode.clone()
+        })
+        config_view(state)
+    }
+
+    fn list_toolsets() -> Vec<ToolsetView> {
+        let s = snapshot(state)
+        let settings = try { agent.config.load(s.config_db)? } catch { e => agent.config.defaults() }
+        let sets = agent.toolsets.apply(agent.toolsets.catalogue(), settings.toolsets)
+        toolset_views(sets)
+    }
+
+    fn toggle_toolset(name: str, body: ToggleRequest) -> ToolsetView fails { std.NotFound, AgentError } {
+        let s = snapshot(state)
+        let settings = try { agent.config.load(s.config_db)? } catch { e => agent.config.defaults() }
+        let names: Vec<str> = Vec.new()
+        for n in settings.toolsets.clone() {
+            if n != name {
+                names.push(n.clone())
+            }
+        }
+        if body.enabled {
+            names.push(name.clone())
+        }
+        settings.toolsets = names
+        try { agent.config.save(s.config_db, settings)? } catch {
+            _ => fail AgentError { detail: "could not save the toolset" },
+        }
+        std.sync.Shared.with_mutex(state, { st => st.toolsets = settings.toolsets.clone() })
+        let sets = agent.toolsets.apply(agent.toolsets.catalogue(), settings.toolsets)
+        let views = toolset_views(sets)
+        for v in views {
+            if v.name == name {
+                return v.clone()
+            }
+        }
+        fail std.NotFound {}
+    }
+
+    fn list_skills() -> Vec<SkillView> {
+        skill_views(state)
+    }
+
+    fn memory_sources() -> Vec<agent.sources.Source> {
+        sources_view(state)
+    }
+
+    fn memory_query(body: QueryRequest) -> agent.sources.Answer {
+        query_source(state, body)
+    }
+
+    fn toggle_skill(name: str, enabled: bool) -> SkillView fails { std.NotFound, AgentError } {
+        let s = snapshot(state)
+        let settings = try { agent.config.load(s.config_db)? } catch { e => agent.config.defaults() }
+        let names: Vec<str> = Vec.new()
+        for n in settings.skills.clone() {
+            if n != name {
+                names.push(n.clone())
+            }
+        }
+        if enabled {
+            names.push(name.clone())
+        }
+        settings.skills = names
+        try { agent.config.save(s.config_db, settings)? } catch {
+            _ => fail AgentError { detail: "could not save the skill" },
+        }
+        std.sync.Shared.with_mutex(state, { st => st.skills = settings.skills.clone() })
+        let views = skill_views(state)
+        for v in views {
+            if v.name == name {
+                return v.clone()
+            }
+        }
+        fail std.NotFound {}
+    }
+
+    fn list_cron_jobs() -> Vec<CronJobView> {
+        let s = snapshot(state)
+        let out: Vec<CronJobView> = Vec.new()
+        let jobs = try { agent.cron.list(s.cron_db)? } catch { e => return out }
+        for j in jobs {
+            out.push(cron_view(j))
+        }
+        out
+    }
+
+    fn create_cron_job(body: NewCronJob) -> CronJobView fails { AgentError } {
+        let s = snapshot(state)
+        // A schedule that cannot be read is refused here, not at fire time:
+        // the person setting the job is the one who can fix it.
+        if (try { agent.schedule.parse(body.schedule)? } catch { e => .None }) is .None {
+            fail AgentError { detail: "the schedule could not be read" }
+        }
+        let prompt = match body.prompt {
+            .Some(p) => p.clone(),
+            .None => "",
+        }
+        let script = match body.script {
+            .Some(p) => p.clone(),
+            .None => "",
+        }
+        let enabled = match body.enabled {
+            .Some(e) => e,
+            .None => true,
+        }
+        let model = match body.model {
+            .Some(m) => m.clone(),
+            .None => s.model.clone(),
+        }
+        let deliver = match body.deliver {
+            .Some(d) => d.clone(),
+            .None => "inbox",
+        }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let id = now.replace(":", "").replace("-", "")
+        let created = try { agent.cron.create(s.cron_db, agent.cron.NewJob {
+            id: id,
+            name: body.name.clone(),
+            prompt: prompt,
+            script: script,
+            schedule: body.schedule.clone(),
+            enabled: enabled,
+            model: model,
+            deliver: deliver,
+        })? } catch {
+            _ => fail AgentError { detail: "could not create the job" },
+        }
+        cron_view(created)
+    }
+
+    fn get_cron_job(id: str) -> CronJobView fails { std.NotFound } {
+        let s = snapshot(state)
+        let job = try { agent.cron.get(s.cron_db, id)? } catch { e => fail std.NotFound {} }
+        match job {
+            .Some(j) => cron_view(j),
+            .None => fail std.NotFound {},
+        }
+    }
+
+    fn toggle_cron_job(id: str, body: ToggleRequest) -> CronJobView fails { std.NotFound, AgentError } {
+        let s = snapshot(state)
+        try { agent.cron.set_enabled(s.cron_db, id, body.enabled)? } catch {
+            _ => fail AgentError { detail: "could not change the job" },
+        }
+        let job = try { agent.cron.get(s.cron_db, id)? } catch { e => fail std.NotFound {} }
+        match job {
+            .Some(j) => cron_view(j),
+            .None => fail std.NotFound {},
+        }
+    }
+
+    fn delete_cron_job(id: str) -> ResultView fails { std.NotFound, AgentError } {
+        let s = snapshot(state)
+        let n = try { agent.cron.remove(s.cron_db, id)? } catch {
+            _ => fail AgentError { detail: "could not remove the job" },
+        }
+        ResultView { result: "removed ${n} row(s)" }
+    }
+
+    fn cron_job_runs(id: str) -> Vec<CronRunView> {
+        let s = snapshot(state)
+        let out: Vec<CronRunView> = Vec.new()
+        let runs = try { agent.cron.runs(s.cron_db, id, 50)? } catch { e => return out }
+        for r in runs {
+            out.push(CronRunView {
+                id: r.id,
+                job_id: r.job_id.clone(),
+                started_at: r.started_at.clone(),
+                finished_at: r.finished_at.clone(),
+                status: r.status.clone(),
+                output: r.output.clone(),
+                error: r.error.clone(),
+            })
+        }
+        out
+    }
+
+    fn list_artifacts() -> Vec<ArtifactView> {
+        let s = snapshot(state)
+        let out: Vec<ArtifactView> = Vec.new()
+        let list = try { agent.artifacts.list(s.artifact_db)? } catch { e => return out }
+        for a in list {
+            out.push(ArtifactView {
+                id: a.id.clone(),
+                kind: a.kind.clone(),
+                title: a.title.clone(),
+                value: a.value.clone(),
+                session_id: a.session_id.clone(),
+                created_at: a.created_at.clone(),
+                versions: a.versions,
+            })
+        }
+        out
+    }
+
+    fn session_artifacts(id: str) -> Vec<ArtifactView> {
+        let s = snapshot(state)
+        let out: Vec<ArtifactView> = Vec.new()
+        let list = try { agent.artifacts.for_session(s.artifact_db, id)? } catch { e => return out }
+        for a in list {
+            out.push(ArtifactView {
+                id: a.id.clone(),
+                kind: a.kind.clone(),
+                title: a.title.clone(),
+                value: a.value.clone(),
+                session_id: a.session_id.clone(),
+                created_at: a.created_at.clone(),
+                versions: a.versions,
+            })
+        }
+        out
+    }
+
+    fn list_inbox() -> Vec<InboxView> {
+        let s = snapshot(state)
+        let out: Vec<InboxView> = Vec.new()
+        let items = try { agent.inbox.list(s.inbox_db, 100)? } catch { e => return out }
+        for i in items {
+            out.push(InboxView {
+                id: i.id,
+                job_id: i.job_id.clone(),
+                job_name: i.job_name.clone(),
+                session_id: i.session_id.clone(),
+                preview: i.preview.clone(),
+                delivered_at: i.delivered_at.clone(),
+                unread: i.unread,
+            })
+        }
+        out
+    }
+
+    fn read_inbox(id: str) -> ResultView fails { AgentError } {
+        let s = snapshot(state)
+        let parsed = std.num.parse_u64(id) ?? 0
+        try { agent.inbox.mark_read(s.inbox_db, parsed)? } catch {
+            _ => fail AgentError { detail: "could not mark the item as read" },
+        }
+        ResultView { result: "read" }
+    }
+
+    fn list_approvals() -> Vec<ApprovalView> {
+        let s = snapshot(state)
+        let out: Vec<ApprovalView> = Vec.new()
+        let pending = try { agent.approvals.list(s.approval_db, 100)? } catch { e => return out }
+        for p in pending {
+            out.push(ApprovalView {
+                id: p.id,
+                session_id: p.session_id.clone(),
+                tool: p.tool.clone(),
+                arguments: p.arguments.clone(),
+                reason: p.reason.clone(),
+                status: p.status.clone(),
+                created_at: p.created_at.clone(),
+            })
+        }
+        out
+    }
+
+    fn approve(id: str) -> TurnView fails { std.NotFound, AgentError } {
+        decide_approval(state, id, true)?
+    }
+
+    fn deny(id: str) -> TurnView fails { std.NotFound, AgentError } {
+        decide_approval(state, id, false)?
+    }
+
+    fn list_soul_changes() -> Vec<SoulChangeView> {
+        let s = snapshot(state)
+        let out: Vec<SoulChangeView> = Vec.new()
+        let history = try { agent.config.soul_history(s.config_db, 50)? } catch { e => return out }
+        for c in history {
+            out.push(SoulChangeView {
+                id: c.id,
+                at: c.at.clone(),
+                soul: c.soul.clone(),
+                replaced: c.replaced.clone(),
+                why: c.why.clone(),
+                round_id: c.round_id,
+            })
+        }
+        out
+    }
+
+    fn rollback_soul() -> SoulChangeView fails { AgentError } {
+        let s = snapshot(state)
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let (undone, restored) = try { agent.config.rollback_soul(s.config_db, now)? } catch {
+            _ => fail AgentError { detail: "the previous instructions could not be restored" },
+        }
+        if !undone {
+            fail AgentError { detail: "there is nothing to roll back" }
+        }
+        SoulChangeView {
+            id: 0,
+            at: now,
+            soul: restored.clone(),
+            replaced: "",
+            why: "rolled back",
+            round_id: 0,
+        }
+    }
+
+    fn list_improve_rounds() -> Vec<ImproveRoundView> {
+        let s = snapshot(state)
+        let out: Vec<ImproveRoundView> = Vec.new()
+        let rounds = try { agent.improve.rounds(s.improve_db, 50)? } catch { e => return out }
+        for r in rounds {
+            out.push(ImproveRoundView {
+                id: r.id,
+                at: r.at.clone(),
+                incumbent_passed: r.incumbent_passed,
+                control_passed: r.control_passed,
+                candidate_passed: r.candidate_passed,
+                kept: r.kept,
+                why: r.why.clone(),
+                failed: r.failed.clone(),
+                candidate_soul: r.candidate_soul.clone(),
+            })
+        }
+        out
+    }
+}
+
+/// Approve or refuse a waiting tool call, and let the agent carry on.
+priv fn decide_approval(state: std.sync.Shared<std.sync.Mutex<State>>, id: str, approved: bool) -> TurnView needs { std.sys.Clock, std.sys.Fs, std.sys.Process, http.Client } fails { std.NotFound, AgentError } {
+    let s = snapshot(state)
+    let parsed = std.num.parse_u64(id) ?? 0
+    // The approval knows which conversation it belongs to, which is not
+    // necessarily the one that is running now.
+    let pending = match try { agent.approvals.get(s.approval_db, parsed)? } catch { e => fail std.NotFound {} } {
+        .Some(p) => p,
+        .None => fail std.NotFound {},
+    }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let cfg = agent.runner.Config {
+        base: s.base.clone(),
+        key: s.key.clone(),
+        model: s.model.clone(),
+        mem_path: s.mem_db.clone(),
+        name: s.name.clone(),
+        shell: s.shell.clone(),
+        soul: s.soul.clone(),
+        skills: skill_instructions(state),
+        toolsets: s.toolsets.clone(),
+        artifact_db: s.artifact_db.clone(),
+        session_id: pending.session_id.clone(),
+        approvals_mode: s.approvals_mode.clone(),
+        approval_db: s.approval_db.clone(),
+        mem_source: "",
+        shape: "",
+        sources: [],
+        config_db: s.config_db.clone(),
+        skill_roots: s.skill_roots.clone(),
+        is_windows: false,
+    }
+    let turn = try { agent.runner.resume(cfg, parsed, approved, now)? } catch {
+        std.NotFound { .. } => fail std.NotFound {},
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+            fail AgentError { detail: "the model could not be reached" }
+        },
+        std.json.Bad { .. } => fail AgentError { detail: "the conversation could not be read back" },
+        _ => fail AgentError { detail: "the turn could not be resumed" },
+    }
+    TurnView {
+        session_id: pending.session_id.clone(),
+        reply: turn.text.clone(),
+        steps: turn.steps.clone(),
+        rounds: turn.rounds,
+        prompt_tokens: turn.prompt_tokens,
+        completion_tokens: turn.completion_tokens,
+        pending_approval: turn.pending_approval,
+        pending_reason: turn.pending_reason.clone(),
+    }
+}

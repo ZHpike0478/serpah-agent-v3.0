@@ -1,0 +1,64 @@
+namespace agent.voice
+
+/// A recording, as the page sends it.
+@derive(std.Json)
+pub struct Request {
+    /// The recording, base64 encoded.
+    pub audio: str
+    /// The language, if the caller knows it.
+    pub language: Option<str>
+}
+
+/// What was said.
+@derive(std.Json)
+pub struct Transcript {
+    /// The words.
+    pub text: str
+}
+
+/// The answer, as the transcription engine sends it.
+@derive(std.Json)
+struct Answer {
+    text: Option<str>
+}
+
+/// The multipart body for one recording.
+///
+/// The engine takes the file the way the OpenAI-compatible API does: a
+/// multipart form with one part named "file". The boundary is fixed, so
+/// the body can be built and looked at.
+pub fn multipart(boundary: str, filename: str, move audio: Vec<u8>) -> Vec<u8> {
+    let head = "--${boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${filename}\"\r\nContent-Type: audio/webm\r\n\r\n"
+    let tail = "\r\n--${boundary}--\r\n"
+    let body = std.bytes.of_str(head)
+    let tail_bytes = std.bytes.of_str(tail)
+    Vec.append_move(mut body, move audio)
+    Vec.append_move(mut body, move tail_bytes)
+    body
+}
+
+/// Transcribe a recording.
+///
+/// The audio goes to a local speech-to-text engine, which runs on this
+/// machine - nothing is sent anywhere else, and no key is involved. The
+/// page sends base64 because a browser cannot post raw bytes easily and
+/// because JSON is what the API speaks.
+pub fn transcribe(base: str, req: Request) -> Transcript needs { http.Client } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.Malformed } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(req.audio), std.enc.Base64.Standard)?
+    let boundary = "----seraphagentvoice"
+    let body = multipart(boundary, "recording.webm", bytes)
+
+    let call = http.ClientRequest.post("${base}/v1/audio/transcriptions")
+        .with_header("content-type", "multipart/form-data; boundary=${boundary}")?
+        .with_bytes_body(body)
+        .with_timeout(http.ClientTimeout { total_ms: 120_000 })
+        .with_max_response_bytes(4 * 1024 * 1024)
+    let resp = http.Client.execute(call)?.filter_status_ok()?
+    let answer = std.json.decode<Answer>(resp.text()?)?
+    Transcript {
+        text: match answer.text {
+            .Some(t) => t,
+            .None => "",
+        },
+    }
+}

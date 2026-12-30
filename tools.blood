@@ -1,0 +1,174 @@
+namespace agent.tools
+
+/// A tool the agent can run.
+pub struct Tool {
+    pub name: str
+    pub description: str
+    /// The JSON schema of the tool's arguments.
+    pub spec: agent.model.ToolSpec
+}
+
+const PATH_PROP: str = "{\"type\":\"string\",\"description\":\"absolute path\"}"
+const CONTENT_PROP: str = "{\"type\":\"string\",\"description\":\"the text\"}"
+const COMMAND_PROP: str = "{\"type\":\"string\",\"description\":\"the command line to run\"}"
+const QUERY_PROP: str = "{\"type\":\"string\",\"description\":\"the words to search for\"}"
+const TEXT_PROP: str = "{\"type\":\"string\",\"description\":\"the fact to remember\"}"
+const ABOUT_PROP: str = "{\"type\":\"string\",\"description\":\"the thing the fact is about: a project, a person, a file, a concept. Facts about the same thing are related to each other, and a newer fact about the same thing can replace an older one.\"}"
+const CONTEXT_PROP: str = "{\"type\":\"string\",\"description\":\"the topic the fact belongs to: a project, a task, a place. This is what the agent is reminded about when the conversation is about that topic.\"}"
+const KIND_PROP: str = "{\"type\":\"string\",\"description\":\"what sort of thing it is: a fact, a preference, a rule, a person\"}"
+const REPLACES_PROP: str = "{\"type\":\"integer\",\"description\":\"the id of an older fact this one replaces, if it replaces one\"}"
+const NAME_PROP: str = "{\"type\":\"string\",\"description\":\"the name, in lower case and words: how-to-deploy\"}"
+const SUMMARY_PROP: str = "{\"type\":\"string\",\"description\":\"one line: what this skill is for and when to use it\"}"
+const BODY_PROP: str = "{\"type\":\"string\",\"description\":\"the instructions themselves, in markdown\"}"
+const SKILL_PROP: str = "{\"type\":\"string\",\"description\":\"the name of the skill\"}"
+const ROLE_PROP: str = "{\"type\":\"string\",\"description\":\"what the sub-agent is for: a reviewer, a tester, a translator\"}"
+const TASK_PROP: str = "{\"type\":\"string\",\"description\":\"the task the sub-agent is to do\"}"
+
+fn schema(properties: str, required: str) -> str {
+    "{\"type\":\"object\",\"properties\":${properties},\"required\":${required}}"
+}
+
+/// The tools this agent ships with.
+///
+/// The set is deliberately small and real: read a file, write a file, list a
+/// directory, run a shell command, remember a fact and recall one. A tool
+/// that cannot do its job on this machine is worse than no tool at all,
+/// because the model will call it anyway.
+pub fn catalogue() -> Vec<Tool> fails { std.json.Bad } {
+    let out: Vec<Tool> = Vec.new()
+
+    out.push(Tool {
+        name: "read_file",
+        description: "Read a UTF-8 text file from disk and return its contents.",
+        spec: agent.model.spec(
+            "read_file",
+            "Read a UTF-8 text file from disk and return its contents.",
+            schema("{\"path\":${PATH_PROP}}", "[\"path\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "write_file",
+        description: "Write UTF-8 text to a file, creating parent directories as needed.",
+        spec: agent.model.spec(
+            "write_file",
+            "Write UTF-8 text to a file, creating parent directories as needed.",
+            schema("{\"path\":${PATH_PROP},\"content\":${CONTENT_PROP}}", "[\"path\",\"content\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "list_dir",
+        description: "List the entries of a directory.",
+        spec: agent.model.spec(
+            "list_dir",
+            "List the entries of a directory.",
+            schema("{\"path\":${PATH_PROP}}", "[\"path\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "run_command",
+        description: "Run a shell command and return its stdout and stderr.",
+        spec: agent.model.spec(
+            "run_command",
+            "Run a shell command and return its stdout and stderr.",
+            schema("{\"command\":${COMMAND_PROP}}", "[\"command\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "remember",
+        description: "Store something in the agent's long-term memory so it survives this session. Give it a subject and a topic as well as the fact, so that the memory can be found by what it is about later.",
+        spec: agent.model.spec(
+            "remember",
+            "Store something in the agent's long-term memory so it survives this session. Give it a subject and a topic as well as the fact, so that the memory can be found by what it is about later.",
+            schema(
+                "{\"text\":${TEXT_PROP},\"about\":${ABOUT_PROP},\"context\":${CONTEXT_PROP},\"kind\":${KIND_PROP},\"replaces\":${REPLACES_PROP}}",
+                "[\"text\"]",
+            ),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "write_skill",
+        description: "Write a skill: a set of instructions you will be given from the next turn on. Use it when you find yourself doing the same thing over and over, or when there is a procedure worth keeping. The skill is switched on when it is written.",
+        spec: agent.model.spec(
+            "write_skill",
+            "Write a skill: a set of instructions you will be given from the next turn on. Use it when you find yourself doing the same thing over and over, or when there is a procedure worth keeping. The skill is switched on when it is written.",
+            schema(
+                "{\"name\":${NAME_PROP},\"description\":${SUMMARY_PROP},\"body\":${BODY_PROP}}",
+                "[\"name\",\"description\",\"body\"]",
+            ),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "spawn_agent",
+        description: "Give a task to a sub-agent and get its answer back. A sub-agent is you with its own instructions, its own name and fewer tools: it can read files and use the memory, but it cannot run commands and it cannot create further agents. Use it for a piece of work that wants its own point of view, or for a question you would rather not answer yourself.",
+        spec: agent.model.spec(
+            "spawn_agent",
+            "Give a task to a sub-agent and get its answer back. A sub-agent is you with its own instructions, its own name and fewer tools: it can read files and use the memory, but it cannot run commands and it cannot create further agents. Use it for a piece of work that wants its own point of view, or for a question you would rather not answer yourself.",
+            schema(
+                "{\"role\":${ROLE_PROP},\"task\":${TASK_PROP}}",
+                "[\"role\",\"task\"]",
+            ),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "recall_from",
+        description: "Ask another memory source a question. The agent has its own memory, and it can be connected to other places that hold memories - a directory of notes, a shared brain, an endpoint that answers questions. Use it when the answer is likely to be somewhere other than in the conversation.",
+        spec: agent.model.spec(
+            "recall_from",
+            "Ask another memory source a question. The agent has its own memory, and it can be connected to other places that hold memories - a directory of notes, a shared brain, an endpoint that answers questions. Use it when the answer is likely to be somewhere other than in the conversation.",
+            schema("{\"source\":{\"type\":\"string\",\"description\":\"the name of the memory source\"},\"question\":{\"type\":\"string\",\"description\":\"what to ask\"}}", "[\"source\",\"question\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "list_skills",
+        description: "List the skills that are available: the agent's own, plus Claude's, OpenClaw's, and the shared ones the coding agents use. Each is listed with where it came from and what it is for.",
+        spec: agent.model.spec(
+            "list_skills",
+            "List the skills that are available: the agent's own, plus Claude's, OpenClaw's, and the shared ones the coding agents use. Each is listed with where it came from and what it is for.",
+            schema("{}", "[]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "read_skill",
+        description: "Read a skill: its instructions, and the files that sit beside it. A skill is a set of instructions, and the files beside it may hold references and scripts you can read with read_file.",
+        spec: agent.model.spec(
+            "read_skill",
+            "Read a skill: its instructions, and the files that sit beside it. A skill is a set of instructions, and the files beside it may hold references and scripts you can read with read_file.",
+            schema("{\"skill\":${SKILL_PROP}}", "[\"skill\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: "recall",
+        description: "Recall what the agent knows about a subject. The query is a description of what you are trying to remember, in words: the facts that bear on it come back, together with the facts they are related to.",
+        spec: agent.model.spec(
+            "recall",
+            "Recall what the agent knows about a subject. The query is a description of what you are trying to remember, in words: the facts that bear on it come back, together with the facts they are related to.",
+            schema("{\"query\":${QUERY_PROP}}", "[\"query\"]"),
+        )?,
+    })
+
+    out.push(Tool {
+        name: agent.codemode.TOOL.clone(),
+        description: agent.codemode.description(),
+        spec: agent.codemode.spec()?,
+    })
+    out
+}
+
+/// The tool specifications, in the shape the model expects.
+pub fn specs() -> Vec<agent.model.ToolSpec> fails { std.json.Bad } {
+    let out: Vec<agent.model.ToolSpec> = Vec.new()
+    for t in catalogue()? {
+        out.push(t.spec.clone())
+    }
+    out
+}

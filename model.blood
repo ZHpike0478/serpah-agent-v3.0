@@ -1,0 +1,196 @@
+namespace agent.model
+
+/// One tool the model may call.
+@derive(std.Json, Eq, Show)
+pub struct ToolCall {
+    pub id: str
+    pub type: str
+    pub function: FnCall
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FnCall {
+    pub name: str
+    /// The arguments, as a JSON document.
+    pub arguments: str
+}
+
+/// A message in the conversation, in either direction.
+@derive(std.Json, Eq, Show)
+pub struct Message {
+    pub role: str
+    pub content: Option<str>
+    pub tool_calls: Option<Vec<ToolCall>>
+    pub tool_call_id: Option<str>
+}
+
+@derive(std.Json, Eq, Show, Copy)
+pub struct Usage {
+    pub prompt_tokens: Option<u64>
+    pub completion_tokens: Option<u64>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Choice {
+    pub message: Message
+    pub finish_reason: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ChatResponse {
+    pub choices: Vec<Choice>
+    pub usage: Option<Usage>
+}
+
+/// The tool catalogue, in the shape the OpenAI-compatible endpoint expects.
+///
+/// `parameters` is a free JSON value rather than a fixed struct: every tool
+/// names its own arguments, and a tool with three arguments should not have
+/// to declare two more as null.
+@derive(std.Json, Eq, Show)
+pub struct ToolSpec {
+    pub type: str
+    pub function: FnSpec
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FnSpec {
+    pub name: str
+    pub description: str
+    pub parameters: std.json.Value
+}
+
+/// The request body.
+@derive(std.Json, Eq, Show)
+pub struct ChatRequest {
+    pub model: str
+    pub messages: Vec<Message>
+    pub tools: Vec<ToolSpec>
+    pub tool_choice: str
+    pub temperature: f64
+}
+
+/// Build a tool spec from its name, its description and a JSON schema.
+///
+/// The schema is written as JSON text because that is how a tool's contract
+/// is actually specified, and a fixed struct would force every tool to carry
+/// the union of every argument any other tool has.
+pub fn spec(move name: str, move description: str, move schema_json: str) -> ToolSpec fails { std.json.Bad } {
+    let parameters = std.json.decode_value_bytes(std.bytes.of_str(schema_json), 32)?
+    ToolSpec {
+        type: "function",
+        function: FnSpec {
+            name: name,
+            description: description,
+            parameters: parameters,
+        },
+    }
+}
+
+/// Where the agent talks to a model.
+pub struct Endpoint {
+    pub base: str
+    pub key: str
+    pub model: str
+}
+
+/// Ask the model to continue the conversation.
+///
+/// A model that answers with tool calls is not finished: the caller runs the
+/// tools, appends their results and asks again. This function answers ONE
+/// step, so the loop stays with the caller.
+pub fn chat(ep: Endpoint, messages: Vec<Message>, tools: Vec<ToolSpec>) -> ChatResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader, std.json.Bad } {
+    let body = ChatRequest {
+        model: ep.model.clone(),
+        messages: messages.clone(),
+        tools: tools.clone(),
+        tool_choice: "auto",
+        temperature: 0.2,
+    }
+    let req = http.ClientRequest.post("${ep.base}/chat/completions")
+        .with_bearer(ep.key)?
+        .with_json(body)
+        .with_timeout(http.ClientTimeout { total_ms: 180_000 })
+        .with_max_response_bytes(8 * 1024 * 1024)
+    let resp = http.Client.execute(req)?.filter_status_ok()?
+    chat_from(resp.text()?)?
+}
+
+/// Parse a chat response from its JSON text.
+///
+/// The model client and the tests both go through here, so a response is
+/// read the same way whether it came off the wire or out of a file.
+pub fn chat_from(raw: str) -> ChatResponse fails { std.json.Bad } {
+    std.json.decode<ChatResponse>(raw)?
+}
+
+/// The tool calls the model asked for, if it asked for any.
+pub fn calls_of(resp: ChatResponse) -> Vec<ToolCall> {
+    if resp.choices.len() == 0 {
+        return []
+    }
+    match resp.choices[0].message.tool_calls {
+        .Some(calls) => calls.clone(),
+        .None => [],
+    }
+}
+
+/// The text the model answered with, if it answered with any.
+pub fn text_of(resp: ChatResponse) -> str {
+    if resp.choices.len() == 0 {
+        return ""
+    }
+    match resp.choices[0].message.content {
+        .Some(t) => t.clone(),
+        .None => "",
+    }
+}
+
+/// The names of the tools the model asked for, in order.
+pub fn tool_names(calls: Vec<ToolCall>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for c in calls {
+        out.push(c.function.name.clone())
+    }
+    out
+}
+
+/// A message from the user.
+pub fn user_message(move text: str) -> Message {
+    Message {
+        role: "user",
+        content: .Some(text),
+        tool_calls: .None,
+        tool_call_id: .None,
+    }
+}
+
+/// A message from the assistant.
+pub fn assistant_message(move text: str) -> Message {
+    Message {
+        role: "assistant",
+        content: .Some(text),
+        tool_calls: .None,
+        tool_call_id: .None,
+    }
+}
+
+/// The assistant message that asked for tools.
+pub fn assistant_tool_message(move calls: Vec<ToolCall>) -> Message {
+    Message {
+        role: "assistant",
+        content: .None,
+        tool_calls: .Some(calls),
+        tool_call_id: .None,
+    }
+}
+
+/// The result of one tool, as the model sees it.
+pub fn tool_result_message(move call_id: str, move result: str) -> Message {
+    Message {
+        role: "tool",
+        content: .Some(result),
+        tool_calls: .None,
+        tool_call_id: .Some(call_id),
+    }
+}

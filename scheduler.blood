@@ -1,0 +1,227 @@
+namespace agent.scheduler
+
+/// What the scheduler did in one pass.
+pub struct Pass {
+    /// The jobs that fired.
+    pub fired: Vec<str>
+    /// The jobs that could not be run.
+    pub failed: Vec<str>
+}
+
+/// The paths and settings the scheduler works from.
+pub struct Paths {
+    pub cron_db: str
+    pub session_db: str
+    pub mem_db: str
+    pub inbox_db: str
+    pub artifact_db: str
+    /// Where the approvals waiting for a person live.
+    pub approval_db: str
+    /// Where the agent's settings live.
+    pub config_db: str
+    /// Where the agent's skills live.
+    pub skill_roots: Vec<agent.skills.Root>
+}
+
+/// The jobs that are due, and when they are due.
+///
+/// A job is due when it is enabled and its next run has passed. A job with
+/// no next run yet is due immediately: it was never scheduled, so it should
+/// not sit there waiting for a scheduler to assign it a time.
+pub fn due_jobs(paths: Paths, now_ns: i64) -> Vec<agent.cron.Job> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<agent.cron.Job> = Vec.new()
+    let jobs = agent.cron.list(paths.cron_db)?
+    for job in jobs {
+        if !job.enabled {
+            continue
+        }
+        if job.next_run_at.len() == 0 {
+            out.push(job.clone())
+            continue
+        }
+        let when = try { std.time.parse_rfc3339(job.next_run_at)? } catch {
+            std.Malformed { .. } => continue,
+        }
+        if when.ns <= now_ns {
+            out.push(job.clone())
+        }
+    }
+    out
+}
+
+/// What the scheduler needs to run a job.
+pub struct Runner {
+    /// The model endpoint.
+    pub base: str
+    /// The API key.
+    pub key: str
+    /// The model.
+    pub model: str
+    /// The shell the script tool uses.
+    pub shell: str
+}
+
+/// Run every job that is due.
+///
+/// A job that fails is recorded as failed and the scheduler moves on: one
+/// broken job must not stop the others from running.
+pub fn run_due(paths: Paths, now_ns: i64, now_text: str, runner: Runner) -> Pass needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.sys.IoError } {
+    let fired: Vec<str> = Vec.new()
+    let failed: Vec<str> = Vec.new()
+    let due = due_jobs(paths, now_ns)?
+    for job in due {
+        let result = try { run_one(paths, job, now_text, runner)? } catch { e => .Err("the job failed") }
+        match result {
+            .Ok(_) => fired.push(job.id.clone()),
+            .Err(_) => failed.push(job.id.clone()),
+        }
+        // Whatever happened, the job gets a next time so it does not fire
+        // again on the next pass.
+        let next = next_time_of(job, now_ns)?
+        agent.cron.set_next_run(paths.cron_db, job.id, next)?
+    }
+    Pass { fired: fired, failed: failed }
+}
+
+/// The next time a job should run.
+pub fn next_time_of(job: agent.cron.Job, now_ns: i64) -> str needs { std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let sched = schedule_of(job)
+    let last = if job.last_run_at.len() > 0 {
+        try { std.time.parse_rfc3339(job.last_run_at)?.ns } catch { std.Malformed { .. } => 0 }
+    } else {
+        0
+    }
+    agent.schedule.next_run(sched, last, now_ns)?
+}
+
+/// The job's schedule, or an hourly one if the schedule cannot be read.
+///
+/// A schedule nobody can read fires once an hour rather than never: a broken
+/// schedule should be loud, not silent.
+fn schedule_of(job: agent.cron.Job) -> agent.schedule.Schedule {
+    let parsed = try { agent.schedule.parse(job.schedule)? } catch { e => .None }
+    match parsed {
+        .Some(s) => s,
+        .None => agent.schedule.Schedule { kind: "every", minutes: 60, hour: 0, minute: 0, weekday: 0, run_at: "" },
+    }
+}
+
+/// Run one job and record how it went.
+pub fn run_one(paths: Paths, job: agent.cron.Job, now_text: str, runner: Runner) -> Result<str, str> needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    let started = now_text.clone()
+    let session_id = "cron-${job.id}"
+    // The job's conversation is its own, so a scheduled run does not mix
+    // with a chat somebody is having right now.
+    let made = try { agent.sessions.create(paths.session_db, agent.sessions.NewSession { id: session_id.clone(), title: job.name.clone(), now: started.clone() })? } catch { e => agent.sessions.Session { id: session_id.clone(), title: job.name.clone(), created_at: started.clone(), updated_at: started.clone() } }
+    let _ = made
+
+    let cfg = agent.runner.Config {
+        base: runner.base.clone(),
+        key: runner.key.clone(),
+        model: runner.model.clone(),
+        mem_path: paths.mem_db.clone(),
+        name: "Seraph Agent",
+        shell: runner.shell.clone(),
+        soul: "",
+        skills: "",
+        toolsets: [],
+        artifact_db: paths.artifact_db.clone(),
+        session_id: session_id.clone(),
+        mem_source: "",
+        shape: "",
+        sources: [],
+        config_db: paths.config_db.clone(),
+        skill_roots: paths.skill_roots.clone(),
+        is_windows: false,
+        approvals_mode: agent.approvals.MODE_UNATTENDED,
+        approval_db: paths.approval_db.clone(),
+    }
+
+    if job.script.len() > 0 {
+        let outcome = agent.exec.run("run_command", "{\"command\":${json_of(job.script)}}", agent.exec.Context { cfg: cfg.clone(), now: now_text.clone() })
+        let finished = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+        if outcome.ok {
+            agent.cron.record_run(paths.cron_db, agent.cron.RunRecord { job_id: job.id.clone(), started_at: started.clone(), finished_at: finished.clone(), status: "ok", output: outcome.text.clone(), error: "" })?
+            deliver_result(paths, job, outcome.text, finished)?
+            return .Ok(outcome.text)
+        }
+        agent.cron.record_run(paths.cron_db, agent.cron.RunRecord { job_id: job.id.clone(), started_at: started.clone(), finished_at: finished.clone(), status: "failed", output: "", error: outcome.text.clone() })?
+        return .Err(outcome.text)
+    }
+
+    let cfg = agent.runner.Config {
+        base: runner.base.clone(),
+        key: runner.key.clone(),
+        model: runner.model.clone(),
+        mem_path: paths.mem_db.clone(),
+        name: "Seraph Agent",
+        shell: runner.shell.clone(),
+        soul: "",
+        skills: "",
+        toolsets: [],
+        artifact_db: paths.artifact_db.clone(),
+        session_id: session_id.clone(),
+        mem_source: "",
+        shape: "",
+        sources: [],
+        config_db: paths.config_db.clone(),
+        skill_roots: paths.skill_roots.clone(),
+        is_windows: false,
+        approvals_mode: agent.approvals.MODE_UNATTENDED,
+        approval_db: paths.approval_db.clone(),
+    }
+    let turn = try { agent.runner.run(cfg, job.prompt, now_text, [])? } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+            let finished = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+            agent.cron.record_run(paths.cron_db, agent.cron.RunRecord { job_id: job.id.clone(), started_at: started.clone(), finished_at: finished.clone(), status: "failed", output: "", error: "the model could not be reached" })?
+            return .Err("the model could not be reached")
+        },
+        std.json.Bad { .. } => {
+            let finished = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+            agent.cron.record_run(paths.cron_db, agent.cron.RunRecord { job_id: job.id.clone(), started_at: started.clone(), finished_at: finished.clone(), status: "failed", output: "", error: "the model's answer could not be read" })?
+            return .Err("the model's answer could not be read")
+        },
+        _ => {
+            let finished = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+            agent.cron.record_run(paths.cron_db, agent.cron.RunRecord { job_id: job.id.clone(), started_at: started.clone(), finished_at: finished.clone(), status: "failed", output: "", error: "the job failed" })?
+            return .Err("the job failed")
+        },
+    }
+    let finished = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+    agent.sessions.append(paths.session_db, agent.sessions.NewMessage { session_id: session_id.clone(), role: "assistant", content: turn.text.clone(), now: finished.clone() })?
+    agent.cron.record_run(paths.cron_db, agent.cron.RunRecord { job_id: job.id.clone(), started_at: started.clone(), finished_at: finished.clone(), status: "ok", output: turn.text.clone(), error: "" })?
+    deliver_result(paths, job, turn.text, finished)?
+    .Ok(turn.text)
+}
+
+/// Put a result in the inbox, if the job delivers there.
+pub fn deliver_result(paths: Paths, job: agent.cron.Job, text: str, now: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    if job.deliver != "inbox" {
+        return 0
+    }
+    agent.inbox.deliver(paths.inbox_db, agent.inbox.Delivery {
+        job_id: job.id.clone(),
+        job_name: job.name.clone(),
+        session_id: "cron-${job.id}",
+        preview: agent.inbox.preview_of(text, 280),
+        now: now.clone(),
+    })?
+}
+
+/// A string as a JSON string, so it can be put inside a JSON document.
+pub fn json_of(text: str) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("\"")
+    for c in std.text.chars(text) {
+        if c == '"' || c == '\\' {
+            out.push_str("\\")
+        }
+        if c == '\n' {
+            out.push_str("\\n")
+            continue
+        }
+        out.push_char(c)
+    }
+    out.push_str("\"")
+    out.to_str()
+}

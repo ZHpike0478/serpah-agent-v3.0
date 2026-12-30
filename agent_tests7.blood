@@ -1,0 +1,173 @@
+namespace agent_tests7
+
+/// Start from an empty file.
+///
+/// The memory tests share a directory, and a file left behind by an
+/// earlier run would still be there.
+priv fn drop_file(path: str) needs { std.sys.Fs } {
+    // The file may not be there; that is the normal case for a test that
+    // has not run yet.
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// A fact to put in a memory.
+priv fn fact(move text: str, move about: str, move context: str, replaces: u64) -> agent.memory.NewFact {
+    agent.memory.NewFact {
+        text: text,
+        about: about,
+        kind: "fact",
+        context: context,
+        session_id: "s1",
+        created_at: "now",
+        replaces: replaces,
+    }
+}
+
+/// The facts of a memory, in the order they were stored.
+priv fn facts(path: str) -> Vec<agent.memory.Fact> needs { std.sys.Fs } fails { bsqlite.Error } {
+    agent.memory.all(path)?
+}
+
+test "a fact keeps what it is about and what it belongs to" {
+    provide { std.sys.Host } {
+        let path = "agent_test_rel1.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        agent.memory.remember(path, fact("the codeword is LIME", "LIME", "testing", 0))?
+        let all = facts(path)?
+        assert all.len() == 1
+        assert all[0].about == "LIME"
+        assert all[0].context == "testing"
+        assert all[0].kind == "fact"
+        assert all[0].session_id == "s1"
+    }
+}
+
+test "two facts about the same thing are related" {
+    provide { std.sys.Host } {
+        let path = "agent_test_rel2.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        let first = agent.memory.remember(path, fact("the codeword is LIME", "LIME", "testing", 0))?
+        let second = agent.memory.remember(path, fact("LIME is a colour", "LIME", "testing", 0))?
+        let links = agent.memory.links_of(path, second)?
+        assert links.len() == 1
+        assert links[0].rel == "same_subject"
+        assert links[0].to_id == first
+    }
+}
+
+test "a fact that replaces an older one hides it" {
+    provide { std.sys.Host } {
+        let path = "agent_test_rel3.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        let old = agent.memory.remember(path, fact("the codeword is LIME", "LIME", "testing", 0))?
+        let new = agent.memory.remember(path, fact("the codeword is BLUE", "LIME", "testing", old))?
+        // The old fact is still there - it is history.
+        assert facts(path)?.len() == 2
+        // But a question about the codeword gets the new one.
+        let hits = agent.memory.recall(path, "what is the codeword", 5)?
+        assert hits.len() == 1
+        assert hits[0].id == new
+        assert hits[0].text == "the codeword is BLUE"
+    }
+}
+
+test "a question brings back the facts that bear on it" {
+    provide { std.sys.Host } {
+        let path = "agent_test_rel4.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        agent.memory.remember(path, fact("the shell is cmd.exe", "cmd.exe", "windows", 0))?
+        agent.memory.remember(path, fact("the deploy key lives in .ssh", "the deploy key", "windows", 0))?
+        agent.memory.remember(path, fact("LIME is a colour", "LIME", "testing", 0))?
+        // The question is the context: asking about the deploy key brings
+        // the deploy key back, and not the colour.
+        let hits = agent.memory.recall(path, "where is the deploy key", 5)?
+        assert hits.len() >= 1
+        let found = false
+        for h in hits {
+            if h.text == "the deploy key lives in .ssh" {
+                found = true
+            }
+        }
+        assert found
+    }
+}
+
+test "a fact related to a match comes with it" {
+    provide { std.sys.Host } {
+        let path = "agent_test_rel5.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        agent.memory.remember(path, fact("the codeword is LIME", "LIME", "testing", 0))?
+        agent.memory.remember(path, fact("LIME is a colour", "LIME", "testing", 0))?
+        let hits = agent.memory.recall(path, "the codeword", 5)?
+        // Both come back: the one that matched, and the one it is related to.
+        assert hits.len() >= 2
+    }
+}
+
+test "the digest follows the question" {
+    provide { std.sys.Host } {
+        let path = "agent_test_rel6.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        agent.memory.remember(path, fact("the shell is cmd.exe", "cmd.exe", "windows", 0))?
+        agent.memory.remember(path, fact("LIME is a colour", "LIME", "testing", 0))?
+        // Asked about the colour, the colour is what the agent is told.
+        let about_lime = agent.memory.digest(path, "tell me about LIME", 12)?
+        assert about_lime.contains("LIME is a colour")
+        assert !about_lime.contains("cmd.exe")
+    }
+}
+
+test "the digest does not offer a fact that has been replaced" {
+    provide { std.sys.Host } {
+        let path = "agent_test_rel8.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        let old = agent.memory.remember(path, fact("the key is at A", "the key", "deployments", 0))?
+        agent.memory.remember(path, fact("the key is at B", "the key", "deployments", old))?
+        let digest = agent.memory.digest(path, "where is the key", 12)?
+        assert digest.contains("at B")
+        assert !digest.contains("at A")
+    }
+}
+
+test "a replaced fact stays out even when other facts link to it" {
+    // The case that was live: a third fact about the same subject links to
+    // the replaced one, and the replaced one still came back.
+    provide { std.sys.Host } {
+        let path = "agent_test_rel9.sqlite"
+        drop_file(path)
+        agent.memory.init(path)?
+        let one = agent.memory.remember(path, fact("the deploy key lives in A", "staging deploy key", "deployments", 0))?
+        agent.memory.remember(path, fact("the deploy key is rotated every 90 days", "staging deploy key", "deployments", 0))?
+        agent.memory.remember(path, fact("the deploy key has moved to B", "staging deploy key", "deployments", one))?
+        let digest = agent.memory.digest(path, "Where is the staging deploy key?", 12)?
+        assert digest.contains("moved to B")
+        assert !digest.contains("lives in A")
+    }
+}
+
+test "the structure survives a copy" {
+    provide { std.sys.Host } {
+        let from = "agent_test_rel7a.sqlite"
+        let to = "agent_test_rel7b.sqlite"
+        drop_file(from)
+        drop_file(to)
+        agent.memory.init(from)?
+        agent.memory.init(to)?
+        let first = agent.memory.remember(from, fact("the codeword is LIME", "LIME", "testing", 0))?
+        agent.memory.remember(from, fact("LIME is a colour", "LIME", "testing", 0))?
+        agent.memory.copy_facts(from, to)?
+        // The copy has the facts AND their relations, and the relations
+        // still point at the right facts.
+        assert facts(to)?.len() == 2
+        let links = agent.memory.links_of(to, 2)?
+        assert links.len() == 1
+        assert links[0].to_id == first
+    }
+}

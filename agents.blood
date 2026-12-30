@@ -1,0 +1,70 @@
+namespace agent.agents
+
+/// The toolsets a sub-agent may use.
+///
+/// A sub-agent is for thinking, not for acting on the machine. It gets the
+/// files and the memory, and it does not get the shell and it does not get
+/// to create further agents.
+///
+/// The shell is left out on purpose. A tool that runs commands is a tool
+/// that can be wrong on its own, and a sub-agent cannot ask a person for
+/// permission mid-turn - the approval gate stops the turn it is in, and
+/// the turn it is in is the parent's. So a sub-agent that could run
+/// commands would be a way around the gate, and the one thing the gate
+/// exists for is not to be a way around.
+pub fn sub_toolsets() -> Vec<str> {
+    ["files", "memory"]
+}
+
+/// The instructions a sub-agent is given.
+///
+/// A sub-agent does one thing and reports back. It is not the agent's
+/// personality with a different hat on: it has its own instructions, its
+/// own job, and no memory of the conversation that spawned it.
+pub fn soul_for(role: str, task: str) -> str {
+    let b = std.text.Builder.new()
+    b.push_str("You are a sub-agent. Your role is: ")
+    b.push_str(role)
+    b.push_str(".\n\nYour task:\n")
+    b.push_str(task)
+    b.push_str("\n\nYou are working for an agent that will read your answer and nothing else.\n")
+    b.push_str("Give it the answer it asked for and nothing else: no preamble, no\n")
+    b.push_str("explanations, no labels, no offer to help further.\n\n")
+    b.push_str("Your tools are the files and the memory. You cannot run commands, and you\n")
+    b.push_str("cannot create further agents. If the task needs something you cannot do,\n")
+    b.push_str("say so plainly in your answer rather than working around it.\n")
+    b.to_str()
+}
+
+/// The config a sub-agent runs with.
+///
+/// It is the parent's agent - the same model, the same memory, the same
+/// approvals - with three things changed: its own instructions, its own
+/// name, and a smaller set of tools.
+pub fn sub_agent_config(
+    cfg: agent.runner.Config,
+    move role: str,
+    move task: str,
+) -> agent.runner.Config {
+    agent.runner.Config {
+        base: cfg.base.clone(),
+        key: cfg.key.clone(),
+        model: cfg.model.clone(),
+        mem_path: cfg.mem_path.clone(),
+        name: role,
+        shell: cfg.shell.clone(),
+        soul: soul_for(role, task),
+        skills: cfg.skills.clone(),
+        toolsets: sub_toolsets(),
+        artifact_db: cfg.artifact_db.clone(),
+        session_id: "${cfg.session_id}/sub",
+        approvals_mode: cfg.approvals_mode.clone(),
+        approval_db: cfg.approval_db.clone(),
+        is_windows: cfg.is_windows,
+        mem_source: cfg.mem_source.clone(),
+        shape: cfg.shape.clone(),
+        sources: cfg.sources.clone(),
+        config_db: cfg.config_db.clone(),
+        skill_roots: cfg.skill_roots.clone(),
+    }
+}

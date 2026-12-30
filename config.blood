@@ -1,0 +1,363 @@
+namespace agent.config
+
+/// The agent's own settings.
+///
+/// Hermes keeps these in a profile directory with `config.yaml`; a Seraph
+/// agent keeps them in a table, because the things it needs to remember
+/// between runs are small and named.
+@derive(std.Json, Eq, Show)
+pub struct Settings {
+    /// The model the agent talks to.
+    pub model: str
+    /// The endpoint the agent talks to.
+    pub base: str
+    /// The agent's name.
+    pub name: str
+    /// The system prompt the agent starts every turn with.
+    pub soul: str
+    /// The toolsets that are on.
+    pub toolsets: Vec<str>
+    /// The skills that are on.
+    pub skills: Vec<str>
+    /// Whether the agent writes down what it learns.
+    pub memory_enabled: bool
+    /// How many characters the agent's memory may hold.
+    pub memory_char_limit: u64
+    /// The most turns one request may take.
+    pub max_turns: u64
+    /// Whether a tool that changes the machine needs asking first.
+    pub approvals_mode: str
+}
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)"
+
+const SOUL_SCHEMA: str = "CREATE TABLE IF NOT EXISTS soul_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    soul TEXT NOT NULL,
+    replaced TEXT NOT NULL,
+    why TEXT NOT NULL,
+    round_id INTEGER NOT NULL
+)"
+
+/// A change to the agent's instructions, before it is made.
+///
+/// The fields are grouped rather than passed as separate strings: soul and
+/// replaced are both text, and swapping them at a call site would put the
+/// OLD instructions in force while recording the new ones as the old.
+pub struct SoulChangeRequest {
+    /// The instructions to put in force.
+    pub soul: str
+    /// The instructions they replace.
+    pub replaced: str
+    /// Why they are being changed.
+    pub why: str
+    /// The loop round that caused it.
+    pub round_id: u64
+    /// When it is being changed.
+    pub at: str
+}
+
+/// A change to the agent's instructions.
+///
+/// The loop's one power is to rewrite the agent's SOUL, so that rewrite is
+/// recorded rather than being a one-way door. Every change keeps the
+/// instructions it replaced, which is what makes a change reversible.
+@derive(std.Json, Eq, Show)
+pub struct SoulChange {
+    pub id: u64
+    /// When the change was made.
+    pub at: str
+    /// The instructions now in force.
+    pub soul: str
+    /// The instructions this replaced.
+    pub replaced: str
+    /// Why it was changed.
+    pub why: str
+    /// The loop round that caused it.
+    pub round_id: u64
+}
+
+/// The settings a fresh agent starts with.
+pub fn defaults() -> Settings {
+    Settings {
+        model: "gemma4:31b",
+        base: "https://ollama.com/v1",
+        name: "Seraph Agent",
+        soul: "",
+        toolsets: ["files", "shell", "memory", "skills", "extend"],
+        skills: [],
+        memory_enabled: true,
+        memory_char_limit: 40_000,
+        max_turns: 12,
+        approvals_mode: "manual",
+    }
+}
+
+/// Read the settings, filling in anything that was never set.
+pub fn load(path: str) -> Settings needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT key, value FROM settings")?
+    let out = defaults()
+    for r in 0..rows.len() {
+        let key = text_at(rows, r, 0)
+        let value = text_at(rows, r, 1)
+        if key == "model" {
+            out.model = value.clone()
+        }
+        if key == "base" {
+            out.base = value.clone()
+        }
+        if key == "name" {
+            out.name = value.clone()
+        }
+        if key == "soul" {
+            out.soul = value.clone()
+        }
+        if key == "toolsets" {
+            out.toolsets = split_list(value)
+        }
+        if key == "skills" {
+            out.skills = split_list(value)
+        }
+        if key == "memory_enabled" {
+            out.memory_enabled = value == "true"
+        }
+        if key == "memory_char_limit" {
+            out.memory_char_limit = std.num.parse_u64(value) ?? 40_000
+        }
+        if key == "max_turns" {
+            out.max_turns = std.num.parse_u64(value) ?? 12
+        }
+        if key == "approvals_mode" {
+            out.approvals_mode = value.clone()
+        }
+    }
+    out
+}
+
+/// Write one setting.
+/// Whether a setting was actually saved.
+///
+/// The settings are a table of key and value, and `load` fills in the
+/// defaults for every key that is not there. So a value that was never
+/// saved cannot be told apart from a saved one - unless you ask whether
+/// the row exists, which is what this is for.
+pub fn has_setting(path: str, key: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query_params(
+        "SELECT COUNT(*) FROM settings WHERE key = ?",
+        [bsqlite.OwnedVal.text(key)],
+    )?
+    if rows.len() == 0 {
+        return false
+    }
+    int_at(rows, 0, 0) > 0
+}
+
+pub fn put(path: str, key: str, value: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec_params(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// Write the whole settings object.
+pub fn save(path: str, s: Settings) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let n = put(path, "model", s.model)?
+    put(path, "base", s.base)?
+    put(path, "name", s.name)?
+    put(path, "soul", s.soul)?
+    put(path, "toolsets", join_list(s.toolsets))?
+    put(path, "skills", join_list(s.skills))?
+    put(path, "memory_enabled", if s.memory_enabled { "true" } else { "false" })?
+    put(path, "memory_char_limit", num_str(s.memory_char_limit))?
+    put(path, "max_turns", num_str(s.max_turns))?
+    put(path, "approvals_mode", s.approvals_mode)?
+    n
+}
+
+/// Switch a skill on.
+///
+/// Only the skills key is written. Saving the whole settings would write
+/// the defaults for every other key as well, and a base that was never
+/// saved would then look saved - and a saved base beats the environment,
+/// so writing the defaults would quietly change where the agent talks to.
+pub fn enable_skill(path: str, name: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let s = try { load(path)? } catch { e => defaults() }
+    let names = s.skills.clone()
+    if names.contains(name.clone()) {
+        return 0
+    }
+    let out = names.clone()
+    out.push(name.clone())
+    put(path, "skills", join_list(out))?
+}
+
+/// Put new instructions in force, and keep the old ones.
+///
+/// The old instructions are written to the history first, so a change can
+/// be undone. Writing the soul without that is a one-way door: the loop's
+/// whole power is to rewrite these, so the power needs a way back.
+pub fn adopt_soul(path: str, req: SoulChangeRequest) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(SOUL_SCHEMA)?
+    db.exec_params(
+        "INSERT INTO soul_history (at, soul, replaced, why, round_id) VALUES (?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(req.at),
+            bsqlite.OwnedVal.text(req.soul),
+            bsqlite.OwnedVal.text(req.replaced),
+            bsqlite.OwnedVal.text(req.why),
+            bsqlite.OwnedVal.Int(req.round_id.to_i64()),
+        ],
+    )?
+    // The settings are written through the SAME connection: opening the
+    // file twice at once is how a database ends up locked.
+    db.exec_params(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [bsqlite.OwnedVal.text("soul"), bsqlite.OwnedVal.text(req.soul)],
+    )?
+    db.last_insert_rowid().to_u64()
+}
+
+/// The changes made to the agent's instructions, newest first.
+pub fn soul_history(path: str, limit: u64) -> Vec<SoulChange> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(SOUL_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, at, soul, replaced, why, round_id FROM soul_history ORDER BY id DESC LIMIT ?",
+        [bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    let out: Vec<SoulChange> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(SoulChange {
+            id: int_at(rows, r, 0),
+            at: text_at(rows, r, 1),
+            soul: text_at(rows, r, 2),
+            replaced: text_at(rows, r, 3),
+            why: text_at(rows, r, 4),
+            round_id: int_at(rows, r, 5),
+        })
+    }
+    out
+}
+
+/// Put the previous instructions back.
+///
+/// The rollback is itself recorded as a change, so it can be undone too.
+/// It reports whether there was anything to undo.
+pub fn rollback_soul(path: str, at: str) -> (bool, str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let history = soul_history(path, 1)?
+    if history.len() == 0 {
+        return (false, "")
+    }
+    let last = history[0]
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    db.exec(SOUL_SCHEMA)?
+    let current = soul_in_force(mut db)?
+    db.exec_params(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [bsqlite.OwnedVal.text("soul"), bsqlite.OwnedVal.text(last.replaced)],
+    )?
+    // The rollback is a change too, so it can be undone.
+    db.exec_params(
+        "INSERT INTO soul_history (at, soul, replaced, why, round_id) VALUES (?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(at),
+            bsqlite.OwnedVal.text(last.replaced),
+            bsqlite.OwnedVal.text(current),
+            bsqlite.OwnedVal.text("rolled back"),
+            bsqlite.OwnedVal.Int(0),
+        ],
+    )?
+    (true, last.replaced.clone())
+}
+
+/// The instructions in force, read through an open connection.
+fn soul_in_force(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT key, value FROM settings")?
+    let out = ""
+    for r in 0..rows.len() {
+        if text_at(rows, r, 0) == "soul" {
+            out = text_at(rows, r, 1)
+        }
+    }
+    out
+}
+
+/// A number as text.
+pub fn num_str(n: u64) -> str {
+    let b = std.text.Builder.new()
+    b.push_u64(n)
+    b.finish()
+}
+
+/// Turn a list into the one string it is stored as.
+pub fn join_list(items: Vec<str>) -> str {
+    let out = std.text.Builder.new()
+    let first = true
+    for item in items {
+        if !first {
+            out.push_str(",")
+        }
+        first = false
+        out.push_str(item)
+    }
+    out.to_str()
+}
+
+/// Turn a stored string back into a list.
+pub fn split_list(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if text.len() == 0 {
+        return out
+    }
+    for part in text.split(",") {
+        let trimmed = part.trim()
+        if trimmed.len() > 0 {
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}

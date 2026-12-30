@@ -1,0 +1,295 @@
+namespace agent_tests9
+
+// The tests for Code Mode: the model writes code, the code calls the
+// agent's tools, and the approvals gate still applies to a call made from
+// inside the code.
+
+/// A file that is not there is not an error.
+priv fn drop_file(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// The description tells the model how to write code, and warns it off the
+/// things that do not work.
+test "the description says how to write code" {
+    let text = agent.codemode.description()
+    assert text.contains("async arrow function")
+    assert text.contains("Do NOT use TypeScript")
+    assert text.contains("blood.read_file")
+    assert text.contains("codemode.search")
+}
+
+/// There is one tool, and its argument is the code.
+test "the tool takes the code and nothing else" {
+    provide { http.Client.Host } {
+        let spec = agent.codemode.spec()?
+        assert spec.function.name == "codemode"
+        assert spec.function.description.contains("async arrow function")
+        let schema = spec.function.parameters
+        let props = try { schema.get("properties")? } catch { std.NotFound { .. } => fail std.NotFound {} }
+        match props {
+            .Object { keys, values } => {
+                let count = keys.len()
+                let i = 0u64
+                let saw_code = false
+                while i < count {
+                    let key = std.buf.get(keys, i).clone()
+                    i += 1
+                    if key == "code" {
+                        saw_code = true
+                    }
+                }
+                assert saw_code
+            },
+            _ => fail std.NotFound {},
+        }
+    }
+}
+
+/// The tools that are on are the tools the code can call.
+test "the code can call the tools that are on" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files".clone(), "shell".clone()])
+    let inner = agent.toolsets.inner_tools(sets)
+    assert inner.contains("read_file")
+    assert inner.contains("run_command")
+    assert !inner.contains("codemode")
+}
+
+/// A toolset that is off is not in the sandbox.
+test "a toolset that is off is not in the sandbox" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files".clone()])
+    let inner = agent.toolsets.inner_tools(sets)
+    assert inner.contains("read_file")
+    assert !inner.contains("run_command")
+}
+
+/// The manifest tells the sandbox what the tools are, under one namespace.
+test "the manifest gives the tools a namespace" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files".clone()])
+    let spaces = agent.codemode.manifest(sets)
+    assert spaces.len() == 1u64
+    let space = spaces[0].clone()
+    assert space.name == "blood"
+    let found = false
+    for tool in space.tools {
+        if tool.name == "read_file" {
+            found = true
+            assert tool.signature.contains("blood.read_file")
+        }
+    }
+    assert found
+}
+
+/// The type of a tool's arguments comes back for `describe`.
+test "a tool's arguments have types" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files".clone()])
+    let spaces = agent.codemode.manifest(sets)
+    let space = spaces[0].clone()
+    for tool in space.tools {
+        if tool.name == "read_file" {
+            assert tool.ts.contains("ReadFileInput")
+            assert tool.ts.contains("path")
+        }
+    }
+}
+
+/// The store keeps what the code did, so a run can be picked up again.
+test "the store keeps the calls a run made" {
+    provide { std.sys.Host } {
+        let db = "agent_test_codemode.sqlite"
+        let _ = drop_file(db)
+        let execution = try { agent.codemode.store.new_execution(db, "s1".clone(), "async () => 1".clone(), "now".clone())? } catch { e => fail std.NotFound {} }
+        assert execution > 0u64
+        let call = agent.codemode.store.Call {
+            seq: 1u64,
+            tool: "read_file".clone(),
+            arguments: "{}".clone(),
+            result: "{\"ok\":true,\"text\":\"hi\"}".clone(),
+            state: "applied".clone(),
+        }
+        let _ = try { agent.codemode.store.record_call(db, execution, call)? } catch { e => fail std.NotFound {} }
+        let logged = match try { agent.codemode.store.call_at(db, execution, 1u64)? } catch { e => fail std.NotFound {} } {
+            .Some(c) => c,
+            .None => fail std.NotFound {},
+        }
+        assert logged.tool == "read_file"
+        assert logged.state == "applied"
+        let _ = drop_file(db)
+    }
+}
+
+/// A run that is paused remembers which call was waiting.
+test "a paused run remembers the call that was waiting" {
+    provide { std.sys.Host } {
+        let db = "agent_test_codemode2.sqlite"
+        let _ = drop_file(db)
+        let execution = try { agent.codemode.store.new_execution(db, "s1".clone(), "async () => 1".clone(), "now".clone())? } catch { e => fail std.NotFound {} }
+        let _ = try { agent.codemode.store.pause(db, execution, 3u64)? } catch { e => fail std.NotFound {} }
+        let record = match try { agent.codemode.store.execution(db, execution)? } catch { e => fail std.NotFound {} } {
+            .Some(r) => r,
+            .None => fail std.NotFound {},
+        }
+        assert record.state == "paused"
+        assert record.pending_seq == 3u64
+        let _ = drop_file(db)
+    }
+}
+
+/// An approval is linked to the run it belongs to, so the run can be picked
+/// up again when the person has answered.
+test "an approval points back to the run and the call" {
+    provide { std.sys.Host } {
+        let db = "agent_test_codemode3.sqlite"
+        let _ = drop_file(db)
+        let _ = try { agent.codemode.store.link_approval(db, 42u64, 7u64, 2u64)? } catch { e => fail std.NotFound {} }
+        let link = match try { agent.codemode.store.approval_link(db, 42u64)? } catch { e => fail std.NotFound {} } {
+            .Some(l) => l,
+            .None => fail std.NotFound {},
+        }
+        assert link.execution_id == 7u64
+        assert link.seq == 2u64
+        let _ = drop_file(db)
+    }
+}
+
+/// A step is remembered, so a replay gives back the same answer.
+test "a step is remembered so a replay gives the same answer" {
+    provide { std.sys.Host } {
+        let db = "agent_test_codemode4.sqlite"
+        let _ = drop_file(db)
+        let execution = try { agent.codemode.store.new_execution(db, "s1".clone(), "async () => 1".clone(), "now".clone())? } catch { e => fail std.NotFound {} }
+        let _ = try { agent.codemode.store.record_step(db, execution, "read-thing".clone(), "\"the value\"".clone())? } catch { e => fail std.NotFound {} }
+        let value = match try { agent.codemode.store.step_at(db, execution, "read-thing".clone())? } catch { e => fail std.NotFound {} } {
+            .Some(v) => v,
+            .None => fail std.NotFound {},
+        }
+        assert value == "\"the value\""
+        let _ = drop_file(db)
+    }
+}
+
+/// The code really runs, in a sandbox, and the answer comes back.
+test "code runs in the sandbox and returns its answer" {
+    provide { http.Client.Host } {
+        let db = "agent_test_codemode5.sqlite"
+        let _ = drop_file(db)
+        let cfg = agent.runner.Config {
+            base: "http://127.0.0.1:1/v1".clone(),
+            key: "test".clone(),
+            model: "test".clone(),
+            mem_path: "agent_test_mem.sqlite".clone(),
+            name: "Test".clone(),
+            shell: "cmd".clone(),
+            soul: "".clone(),
+            skills: "",
+            toolsets: ["files".clone()],
+            artifact_db: db.clone(),
+            session_id: "s1".clone(),
+            sources: Vec.new(),
+            shape: "",
+            approvals_mode: agent.approvals.MODE_OFF.clone(),
+            approval_db: db.clone(),
+            is_windows: true,
+            config_db: db.clone(),
+            skill_roots: Vec.new(),
+            mem_source: "",
+        }
+        let arguments = "{\"code\":\"async () => 6 * 7\"}"
+        let ctx = agent.exec.Context { cfg: cfg.clone(), now: "now".clone() }
+        let outcome = agent.codemode.execute(arguments, ctx)
+        assert outcome.ok
+        assert outcome.text == "42"
+        let _ = drop_file(db)
+    }
+}
+
+/// The sandbox cannot read the machine. The code asks for the environment
+/// and is told no.
+test "the sandbox cannot reach the machine" {
+    provide { http.Client.Host } {
+        let db = "agent_test_codemode6.sqlite"
+        let _ = drop_file(db)
+        let cfg = agent.runner.Config {
+            base: "http://127.0.0.1:1/v1".clone(),
+            key: "test".clone(),
+            model: "test".clone(),
+            mem_path: "agent_test_mem.sqlite".clone(),
+            name: "Test".clone(),
+            shell: "cmd".clone(),
+            soul: "".clone(),
+            skills: "",
+            toolsets: ["files".clone()],
+            artifact_db: db.clone(),
+            session_id: "s1".clone(),
+            sources: Vec.new(),
+            shape: "",
+            approvals_mode: agent.approvals.MODE_OFF.clone(),
+            approval_db: db.clone(),
+            is_windows: true,
+            config_db: db.clone(),
+            skill_roots: Vec.new(),
+            mem_source: "",
+        }
+        let arguments = "{\"code\":\"async () => { try { const p = process.env; return JSON.stringify(Object.keys(p)); } catch (e) { return \\\"blocked\\\"; } }\"}"
+        let ctx = agent.exec.Context { cfg: cfg.clone(), now: "now".clone() }
+        let outcome = agent.codemode.execute(arguments, ctx)
+        // Either the code could not reach process at all, or it reached it
+        // and found it empty. Both are the same answer: nothing leaks.
+        assert outcome.text == "blocked" || outcome.text == "[]"
+        let _ = drop_file(db)
+    }
+}
+
+/// In Code Mode the model is offered ONE tool, and the others are inside
+/// the code. That is the point: the model stops choosing between tools.
+test "code mode gives the model one tool and the code the rest" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files".clone(), "shell".clone(), "code".clone()])
+    assert agent.toolsets.code_on(sets)
+    let offered = agent.toolsets.allowed_tools(sets)
+    assert offered.len() == 1u64
+    assert offered[0] == "codemode"
+    let inner = agent.toolsets.inner_tools(sets)
+    assert inner.contains("read_file")
+    assert inner.contains("run_command")
+    assert !inner.contains("codemode")
+}
+
+/// With Code Mode off, the model is offered the tools as they are.
+test "without code mode the model is offered the tools directly" {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), ["files".clone(), "shell".clone()])
+    assert !agent.toolsets.code_on(sets)
+    let offered = agent.toolsets.allowed_tools(sets)
+    assert offered.contains("read_file")
+    assert offered.contains("run_command")
+    assert !offered.contains("codemode")
+}
+
+/// The prompt tells the model how Code Mode works.
+test "the prompt explains code mode" {
+    provide { http.Client.Host } {
+        let cfg = agent.runner.Config {
+            base: "http://127.0.0.1:1/v1".clone(),
+            key: "test".clone(),
+            model: "test".clone(),
+            mem_path: "agent_test_mem.sqlite".clone(),
+            name: "Test".clone(),
+            shell: "cmd".clone(),
+            soul: "".clone(),
+            skills: "",
+            toolsets: ["files".clone(), "code".clone()],
+            artifact_db: "agent_test_art.sqlite".clone(),
+            session_id: "s1".clone(),
+            sources: Vec.new(),
+            shape: "",
+            approvals_mode: agent.approvals.MODE_OFF.clone(),
+            approval_db: "agent_test_app.sqlite".clone(),
+            is_windows: true,
+            config_db: "agent_test_cfg.sqlite".clone(),
+            skill_roots: Vec.new(),
+            mem_source: "",
+        }
+        let prompt = agent.runner.system_prompt(cfg, ["codemode".clone()], "", true)
+        assert prompt.contains("Code Mode")
+        assert prompt.contains("codemode.search")
+    }
+}

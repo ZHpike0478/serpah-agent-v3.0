@@ -1,0 +1,388 @@
+namespace agent.runner
+
+/// What one turn produced.
+pub struct Turn {
+    /// The answer the agent gave.
+    pub text: str
+    /// The tools it ran, in order, as "name: result".
+    pub steps: Vec<str>
+    /// How many times it went back to the model.
+    pub rounds: u64
+    /// The tokens the model used.
+    pub prompt_tokens: u64
+    pub completion_tokens: u64
+    /// The approval waiting for a person, when the turn stopped for one.
+    pub pending_approval: Option<u64>
+    /// Why it stopped.
+    pub pending_reason: str
+    /// The tool call that is waiting.
+    pub pending_tool: str
+}
+
+/// The agent's identity and where it works.
+pub struct Config {
+    pub base: str
+    pub key: str
+    pub model: str
+    /// Where the long-term memory lives.
+    pub mem_path: str
+    /// The agent's name, as it introduces itself.
+    pub name: str
+    /// The shell the run_command tool uses.
+    pub shell: str
+    /// The agent's own instructions, its soul.
+    pub soul: str
+    /// The instructions the enabled skills add.
+    pub skills: str
+    /// The toolsets that are on.
+    pub toolsets: Vec<str>
+    /// Where the artifacts live.
+    pub artifact_db: str
+    /// The conversation the turn belongs to.
+    pub session_id: str
+    /// The other places the agent can find memories.
+    pub sources: Vec<agent.sources.Source>
+    /// The shape the answer must be in: "number", "line", or "".
+    ///
+    /// The model is good at answering and only sometimes good at stopping
+    /// where it was told to stop. This is what the runner holds the
+    /// answer to, so the caller does not have to hope.
+    pub shape: str
+    /// The gate: "manual", "smart" or "off".
+    pub approvals_mode: str
+    /// Where the approvals waiting for a person live.
+    pub approval_db: str
+    /// Whether this machine is a Windows one.
+    ///
+    /// The agent is told what shell it has, because it was reaching for
+    /// Unix commands on a Windows machine, failing, and then reading whole
+    /// files into its context to work the answer out by hand.
+    pub is_windows: bool
+    /// Where the agent's settings live.
+    ///
+    /// A skill the agent writes has to be switched on, and the settings
+    /// are where a skill is on or off.
+    pub config_db: str
+    /// Where the agent's skills live.
+    ///
+    /// This is where a skill the agent writes itself goes, in the Hermes
+    /// shape, so that the Hermes agent can read it too. The first root is
+    /// where a new skill goes; the others are read from.
+    pub skill_roots: Vec<agent.skills.Root>
+    /// The memory the agent REALLY has.
+    ///
+    /// The benchmark measures each case against this, not against whatever
+    /// an earlier case left behind. Empty means "no reset": the agent's own
+    /// memory is used as it stands.
+    pub mem_source: str
+}
+
+/// How many times the agent may go back to the model in one turn.
+///
+/// The bound is not a guess: a model that keeps calling tools needs to be
+/// stopped, and a turn that ends with "I could not finish" is a better
+/// outcome than a turn that never ends.
+pub const MAX_ROUNDS: u64 = 12
+
+/// The system prompt: who the agent is, what it can do, and what it knows.
+pub fn system_prompt(cfg: Config, tool_names: Vec<str>, memory: str, code_mode: bool) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("You are ")
+    out.push_str(cfg.name)
+    out.push_str(", an agent that works directly on this machine.\n")
+    out.push_str("A caller can ask for the shape of the answer - a bare number, a single line - and the runner holds the answer to it. So when one is asked for, give exactly that and nothing around it.\n")
+    if cfg.sources.len() > 0 {
+        let names = std.text.Builder.new()
+        for source in cfg.sources.clone() {
+            if names.len() > 0 {
+                names.push_str(", ")
+            }
+            names.push_str(source.name)
+        }
+        out.push_str("You have memories of your own, and you can ask other places for memories too: ${names}. When the answer is likely to be somewhere other than in the conversation, ask the one that holds it.\n")
+    }
+    out.push_str("You have these tools: ")
+    let first = true
+    for t in tool_names {
+        if !first {
+            out.push_str(", ")
+        }
+        first = false
+        out.push_str(t)
+    }
+    out.push_str(".\n")
+    out.push_str("Use a tool when the answer is a fact about the machine or the world; ")
+    out.push_str("answer directly when it is something you know.\n")
+    if code_mode {
+        // In Code Mode there is one tool, and the work happens inside the
+        // code it runs. The model is told that here, so it does not spend
+        // the turn asking for a tool it does not have.
+        out.push_str("You work in Code Mode: you have ONE tool, `codemode`, and you write code that runs on this machine. The other tools are functions inside that code - blood.read_file, blood.run_command and so on - so you can loop, filter and join them in a single call instead of one call at a time.\n")
+        out.push_str("If you do not know the name of a tool, call codemode.search(\"words\") inside the code; the results come back into the running code.\n")
+        out.push_str("Write the code as if the call returns normally: a run that needs a person to answer something pauses and carries on by itself once they do.\n")
+    } else {
+        out.push_str("Call one tool at a time, read its result, then decide what to do next.\n")
+    }
+    // The agent has to be told what environment it is in. It was reaching
+    // for Unix commands on a Windows machine, failing, and then reading
+    // whole files into its context to work it out by hand.
+    if cfg.is_windows {
+        out.push_str("Your commands run in cmd.exe, the Windows command processor. ")
+        out.push_str("Use Windows commands - findstr, find, type, dir, more - not Unix ones like grep, cat, wc, head or tail. ")
+        out.push_str("A command that does not exist will fail and waste a turn.\n")
+    } else {
+        out.push_str("Your commands run in a Unix shell.\n")
+    }
+    if cfg.soul.len() > 0 {
+        out.push_str("\n")
+        out.push_str(cfg.soul)
+        out.push_str("\n")
+    }
+    if cfg.skills.len() > 0 {
+        out.push_str("\n")
+        out.push_str(cfg.skills)
+    }
+    if memory.len() > 0 {
+        out.push_str("\n")
+        out.push_str(memory)
+    }
+    out.to_str()
+}
+
+/// The system prompt this agent would use, exactly as a turn would build it.
+///
+/// Used to compare two paths that ought to be the same.
+pub fn debug_system(cfg: Config) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.NotFound } {
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
+    let memory = agent.memory.digest(cfg.mem_path, "", MEMORY_LIMIT)?
+    system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory, agent.toolsets.code_on(sets))
+}
+
+/// How many facts the agent is told about at the start of a turn.
+///
+/// The memory is chosen by the question, so the number that reaches the
+/// prompt is a bound on what it can cost.
+pub const MEMORY_LIMIT: u64 = 12
+
+/// Run one turn: the user says something, the agent works until it answers.
+///
+/// The loop is the agent. The model decides what to do next; the tools do
+/// what it decided; the results go back to the model until it answers in
+/// words instead of asking for another tool.
+pub fn run(cfg: Config, prompt: str, now: str, history: Vec<agent.model.Message>) -> Turn needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.json.Bad, bsqlite.Error, std.NotFound } {
+    // The tools the model is offered are the tools that are ON. A tool that
+    // is switched off is not offered, so the model cannot call it and cannot
+    // be told off for calling it.
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
+    let specs = agent.toolsets.specs_for(sets)?
+    // The memory the agent is told is the memory that BEARS ON THE
+    // QUESTION. The question is the context: what it is being asked about
+    // decides what it is reminded of, and the rest of the memory stays
+    // out of the prompt.
+    let memory = agent.memory.digest(cfg.mem_path, prompt, MEMORY_LIMIT)?
+    let system = system_prompt(cfg, agent.toolsets.allowed_tools(sets), memory, agent.toolsets.code_on(sets))
+
+    let messages: Vec<agent.model.Message> = []
+    messages.push(agent.model.Message {
+        role: "system",
+        content: .Some(system),
+        tool_calls: .None,
+        tool_call_id: .None,
+    })
+    // The conversation so far, then what the user just said. Dropping the
+    // history would leave the agent unable to remember anything it was
+    // told in an earlier turn.
+    for m in history {
+        messages.push(m.clone())
+    }
+    messages.push(agent.model.user_message(prompt.clone()))
+
+    drive(cfg, messages, now, specs, Vec.new(), 0, 0, 0)?
+}
+
+/// The loop: the model decides, the tools do, the results go back.
+///
+/// A tool call the gate wants a person to look at STOPS the loop. The
+/// conversation so far is written down with the request, so the turn can be
+/// picked up again the moment the person answers.
+pub fn drive(
+    cfg: Config,
+    messages: Vec<agent.model.Message>,
+    now: str,
+    specs: Vec<agent.model.ToolSpec>,
+    steps: Vec<str>,
+    rounds: u64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) -> Turn needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.json.Bad, bsqlite.Error } {
+    let ep = agent.model.Endpoint { base: cfg.base.clone(), key: cfg.key.clone(), model: cfg.model.clone() }
+    let mut_messages = messages.clone()
+    let mut_steps = steps.clone()
+    let mut_rounds = rounds
+    let mut_prompt_tokens = prompt_tokens
+    let mut_completion_tokens = completion_tokens
+
+    while mut_rounds < MAX_ROUNDS {
+        mut_rounds += 1
+        let resp = agent.model.chat(ep, mut_messages, specs)?
+        match resp.usage {
+            .Some(u) => {
+                match u.prompt_tokens {
+                    .Some(n) => mut_prompt_tokens += n,
+                    .None => (),
+                }
+                match u.completion_tokens {
+                    .Some(n) => mut_completion_tokens += n,
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+        let calls = agent.model.calls_of(resp)
+        if calls.len() == 0 {
+            return Turn {
+                text: agent.shape.apply(agent.model.text_of(resp), agent.shape.parse(cfg.shape)),
+                steps: mut_steps,
+                rounds: mut_rounds,
+                prompt_tokens: mut_prompt_tokens,
+                completion_tokens: mut_completion_tokens,
+                pending_approval: .None,
+                pending_reason: "",
+                pending_tool: "",
+            }
+        }
+        mut_messages.push(agent.model.assistant_tool_message(calls.clone()))
+        for call in calls {
+            let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
+            let decision = agent.approvals.decide(cfg.approvals_mode, call.function.name, call.function.arguments)
+            if decision.action == "deny" {
+                // A hardline is not a question. The model is told plainly, so
+                // it can do something else instead.
+                let text = "blocked: ${decision.reason}. This is never allowed."
+                mut_steps.push("${call.function.name}: ${text}")
+                mut_messages.push(agent.model.tool_result_message(call.id.clone(), text))
+                continue
+            }
+            if decision.action == "ask" {
+                // The turn stops here. The conversation is written down with
+                // the request, so it can be resumed.
+                let saved = std.json.encode(mut_messages.clone())
+                let id = agent.approvals.create(cfg.approval_db, agent.approvals.NewPending {
+                    session_id: cfg.session_id.clone(),
+                    tool: call.function.name.clone(),
+                    arguments: call.function.arguments.clone(),
+                    reason: decision.reason.clone(),
+                    created_at: now.clone(),
+                    messages: saved,
+                    call_id: call.id.clone(),
+                })?
+                return Turn {
+                    text: "",
+                    steps: mut_steps,
+                    rounds: mut_rounds,
+                    prompt_tokens: mut_prompt_tokens,
+                    completion_tokens: mut_completion_tokens,
+                    pending_approval: .Some(id),
+                    pending_reason: decision.reason,
+                    pending_tool: call.function.name.clone(),
+                }
+            }
+            let outcome = agent.exec.run(call.function.name, call.function.arguments, ctx)
+            // A tool that stops for a person is not finished. The request
+            // that needs answering is the one INSIDE the tool - a call the
+            // code made to the machine - and the approval is linked to the
+            // run so it can be picked up again.
+            match outcome.paused {
+                .Some(pause) => {
+                    let saved = std.json.encode(mut_messages.clone())
+                    let id = agent.approvals.create(cfg.approval_db.clone(), agent.approvals.NewPending {
+                        session_id: cfg.session_id.clone(),
+                        tool: pause.tool.clone(),
+                        arguments: pause.arguments.clone(),
+                        reason: pause.reason.clone(),
+                        created_at: now.clone(),
+                        messages: saved,
+                        call_id: call.id.clone(),
+                    })?
+                    agent.codemode.store.link_approval(cfg.approval_db.clone(), id, pause.execution, pause.seq)?
+                    return Turn {
+                        text: "",
+                        steps: mut_steps,
+                        rounds: mut_rounds,
+                        prompt_tokens: mut_prompt_tokens,
+                        completion_tokens: mut_completion_tokens,
+                        pending_approval: .Some(id),
+                        pending_reason: pause.reason,
+                        pending_tool: pause.tool,
+                    }
+                },
+                .None => (),
+            }
+            let step = std.text.Builder.new()
+            step.push_str(call.function.name)
+            step.push_str(": ")
+            step.push_str(outcome.text)
+            mut_steps.push(step.to_str())
+            mut_messages.push(agent.model.tool_result_message(call.id.clone(), outcome.text))
+        }
+    }
+
+    Turn {
+        text: "I reached the turn limit (${MAX_ROUNDS} rounds) without finishing.",
+        steps: mut_steps,
+        rounds: mut_rounds,
+        prompt_tokens: mut_prompt_tokens,
+        completion_tokens: mut_completion_tokens,
+        pending_approval: .None,
+        pending_reason: "",
+        pending_tool: "",
+    }
+}
+
+/// Pick a turn back up after a person answered.
+///
+/// The tool runs (or does not), its result goes back to the model, and the
+/// agent carries on from where it stopped.
+pub fn resume(cfg: Config, pending_id: u64, approved: bool, now: str) -> Turn needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.json.Bad, bsqlite.Error, std.NotFound } {
+    let pending = match try { agent.approvals.get(cfg.approval_db, pending_id)? } catch { e => fail std.NotFound {} } {
+        .Some(p) => p,
+        .None => fail std.NotFound {},
+    }
+    let messages: Vec<agent.model.Message> = try { std.json.decode(pending.messages.clone())? } catch { std.json.Bad { .. } => fail std.NotFound {} }
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets)
+    let specs = agent.toolsets.specs_for(sets)?
+
+    // An approval that belongs to a code run is not a call that can just
+    // be made again: the run is picked up where it stopped, the calls it
+    // already made come from the log, and the one that was waiting runs
+    // for real.
+    let link = agent.codemode.store.approval_link(cfg.approval_db.clone(), pending_id)?
+    let result = if approved {
+        match link {
+            .Some(l) => {
+                let outcome = agent.codemode.resume(l.execution_id, true, cfg.clone(), now.clone())
+                outcome.text
+            },
+            .None => {
+                let ctx = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
+                let outcome = agent.exec.run(pending.tool, pending.arguments, ctx)
+                outcome.text
+            },
+        }
+    } else {
+        match link {
+            .Some(l) => {
+                let outcome = agent.codemode.resume(l.execution_id, false, cfg.clone(), now.clone())
+                outcome.text
+            },
+            .None => "not approved by the user",
+        }
+    }
+    let step = "${pending.tool}: ${result}"
+    let steps: Vec<str> = Vec.new()
+    steps.push(step)
+    let next = messages
+    next.push(agent.model.tool_result_message(pending.call_id.clone(), result))
+    agent.approvals.decide_on(cfg.approval_db.clone(), pending_id, if approved { "approved" } else { "denied" }, now)?
+    drive(cfg, next, now, specs, steps, 0, 0, 0)?
+}

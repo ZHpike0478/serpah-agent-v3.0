@@ -1,0 +1,158 @@
+namespace agent.shape
+
+/// The shape an answer is asked for.
+///
+/// The model is good at answering and only sometimes good at stopping
+/// where it was told to stop. A soul can ask it to be brief; it cannot
+/// make it brief every time - that was measured, and it held about half
+/// the time however the request was worded.
+///
+/// These are the shapes the agent can be held to, and the runner holds
+/// the answer to them without asking the model's judgement.
+@derive(std.Json, Eq, Show, Copy)
+pub enum Shape {
+    /// A number, on its own.
+    Number
+    /// One line of text, on its own.
+    Line
+    /// Whatever the agent said.
+    Any
+}
+
+/// The shape a request asks for.
+///
+/// An empty or unknown shape means "any": a caller that says nothing
+/// gets what the agent said.
+pub fn parse(text: str) -> Shape {
+    let t = std.text.lower(std.text.trim(text))
+    if t == "number" {
+        return Shape.Number
+    }
+    if t == "line" {
+        return Shape.Line
+    }
+    Shape.Any
+}
+
+/// The name of a shape, as it goes over the wire.
+pub fn name_of(shape: Shape) -> str {
+    match shape {
+        .Number => "number",
+        .Line => "line",
+        .Any => "any",
+    }
+}
+
+/// Put an answer into the shape that was asked for.
+///
+/// An answer that already fits is left exactly as it is - the shape
+/// corrects an answer, it does not rewrite one. An answer that cannot be
+/// made to fit is left alone too: two numbers where one was asked for,
+/// and no way to tell which was meant, is worse than an answer the
+/// caller can read.
+pub fn apply(answer: str, shape: Shape) -> str {
+    match shape {
+        .Number => number_only(answer),
+        .Line => line_only(answer),
+        .Any => answer,
+    }
+}
+
+/// The answer as a number, when there is exactly one number in it.
+fn number_only(answer: str) -> str {
+    let trimmed = std.text.trim(answer)
+    if is_number(trimmed) {
+        return trimmed
+    }
+    let found = numbers_in(trimmed)
+    if found.len() != 1 {
+        return answer.clone()
+    }
+    let only = found[0].clone()
+    only
+}
+
+/// The answer as one line.
+///
+/// A model that breaks a "one line" instruction usually puts a preamble
+/// first - "Here it is:" - and the answer on the line after it. A line
+/// that ends in a colon is a preamble, so the one after it is taken.
+fn line_only(answer: str) -> str {
+    let trimmed = std.text.trim(answer)
+    if trimmed.len() == 0 {
+        return answer.clone()
+    }
+    let lines = std.text.split(trimmed, "\n")
+    let taking = true
+    for line in lines {
+        let t = std.text.trim(line)
+        if t.len() == 0 {
+            continue
+        }
+        if taking && std.text.ends_with(t, ":") {
+            // A preamble: the answer is on the next line.
+            continue
+        }
+        return unquote(t)
+    }
+    answer.clone()
+}
+
+/// Take the quotes off a quoted line.
+fn unquote(text: str) -> str {
+    if text.len() < 2 {
+        return text.clone()
+    }
+    let first = std.text.byte(text, 0)
+    let last = std.text.byte(text, text.len() - 1)
+    if (first == 34 && last == 34) || (first == 39 && last == 39) {
+        return std.text.trim(text[1..text.len() - 1].clone())
+    }
+    text.clone()
+}
+
+/// Whether a text is a number and nothing else.
+fn is_number(text: str) -> bool {
+    if text.len() == 0 {
+        return false
+    }
+    let bytes = std.bytes.of_str(text)
+    let i = 0u64
+    if bytes[0] == 45 {
+        i = 1
+    }
+    if i >= bytes.len() {
+        return false
+    }
+    while i < bytes.len() {
+        if !is_digit(bytes[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// The numbers in a text, in the order they appear.
+fn numbers_in(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let bytes = std.bytes.of_str(text)
+    let i = 0u64
+    while i < bytes.len() {
+        if is_digit(bytes[i]) {
+            let start = i
+            while i < bytes.len() && is_digit(bytes[i]) {
+                i += 1
+            }
+            out.push(std.bytes.to_str(bytes[start..i]) ?? "")
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether a byte is a digit.
+fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}

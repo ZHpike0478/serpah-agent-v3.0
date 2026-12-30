@@ -1,0 +1,325 @@
+namespace agent.codemode.store
+
+// The durable log of a Code Mode run.
+//
+// Cloudflare keeps this in a Durable Object, because an approval can take
+// minutes or hours and the agent may hibernate in between. Here it is a
+// table in the same file as the approvals, because a run and the approval
+// it is waiting on belong together.
+//
+// The log is what makes the abort-and-replay work: when a run pauses, the
+// calls it already made are written down, and when the run is picked up
+// again those calls are served from the log rather than made a second
+// time. Only the call that was waiting for a person runs for real.
+
+/// A run, as it is written down.
+pub struct Execution {
+    pub id: u64
+    pub session_id: str
+    pub code: str
+    /// "running", "paused", "completed", "failed" or "rejected".
+    pub state: str
+    /// The call that was waiting for a person, when the run paused.
+    pub pending_seq: u64
+}
+
+/// One thing the code did.
+pub struct Call {
+    pub seq: u64
+    pub tool: str
+    pub arguments: str
+    /// What the call gave back.
+    pub result: str
+    /// "applied" or "pending".
+    pub state: str
+}
+
+const EXEC_SCHEMA: str = "CREATE TABLE IF NOT EXISTS codemode_executions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    state TEXT NOT NULL,
+    pending_seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+)"
+
+const CALL_SCHEMA: str = "CREATE TABLE IF NOT EXISTS codemode_calls (
+    execution_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    tool TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    result TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (execution_id, seq)
+)"
+
+const LINK_SCHEMA: str = "CREATE TABLE IF NOT EXISTS codemode_approvals (
+    approval_id INTEGER PRIMARY KEY,
+    execution_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL
+)"
+
+const STEP_SCHEMA: str = "CREATE TABLE IF NOT EXISTS codemode_steps (
+    execution_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (execution_id, name)
+)"
+
+fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(EXEC_SCHEMA)?
+    db.exec(CALL_SCHEMA)?
+    db.exec(STEP_SCHEMA)?
+    db.exec(LINK_SCHEMA)?
+    0
+}
+
+/// Write down a new run and give it a number.
+pub fn new_execution(path: str, session_id: str, code: str, now: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(EXEC_SCHEMA)?
+    db.exec_params(
+        "INSERT INTO codemode_executions (session_id, code, state, pending_seq, created_at) VALUES (?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(session_id),
+            bsqlite.OwnedVal.text(code),
+            bsqlite.OwnedVal.text("running"),
+            bsqlite.OwnedVal.Int(0),
+            bsqlite.OwnedVal.text(now),
+        ],
+    )?
+    db.last_insert_rowid().to_u64()
+}
+
+/// A run, by its number.
+pub fn execution(path: str, id: u64) -> Option<Execution> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(EXEC_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, session_id, code, state, pending_seq FROM codemode_executions WHERE id = ?",
+        [bsqlite.OwnedVal.Int(id.to_i64())],
+    )?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(Execution {
+        id: int_at(rows, 0, 0),
+        session_id: text_at(rows, 0, 1),
+        code: text_at(rows, 0, 2),
+        state: text_at(rows, 0, 3),
+        pending_seq: int_at(rows, 0, 4),
+    })
+}
+
+/// The code of a run, so that it can be run again.
+pub fn code_of(path: str, id: u64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(EXEC_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT code FROM codemode_executions WHERE id = ?",
+        [bsqlite.OwnedVal.Int(id.to_i64())],
+    )?
+    if rows.len() == 0 {
+        return ""
+    }
+    text_at(rows, 0, 0)
+}
+
+/// Mark a run as paused, waiting for the call at `pending_seq`.
+pub fn pause(path: str, id: u64, pending_seq: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(EXEC_SCHEMA)?
+    db.exec_params(
+        "UPDATE codemode_executions SET state = ?, pending_seq = ? WHERE id = ?",
+        [bsqlite.OwnedVal.text("paused"), bsqlite.OwnedVal.Int(pending_seq.to_i64()), bsqlite.OwnedVal.Int(id.to_i64())],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// Mark a run as finished, one way or the other.
+pub fn finish(path: str, id: u64, state: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(EXEC_SCHEMA)?
+    db.exec_params(
+        "UPDATE codemode_executions SET state = ? WHERE id = ?",
+        [bsqlite.OwnedVal.text(state), bsqlite.OwnedVal.Int(id.to_i64())],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// Write down one call the code made.
+pub fn record_call(path: str, id: u64, call: Call) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(CALL_SCHEMA)?
+    db.exec_params(
+        "INSERT OR REPLACE INTO codemode_calls (execution_id, seq, tool, arguments, result, state) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.Int(id.to_i64()),
+            bsqlite.OwnedVal.Int(call.seq.to_i64()),
+            bsqlite.OwnedVal.text(call.tool),
+            bsqlite.OwnedVal.text(call.arguments),
+            bsqlite.OwnedVal.text(call.result),
+            bsqlite.OwnedVal.text(call.state),
+        ],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// One call the code made, if it is written down.
+pub fn call_at(path: str, id: u64, seq: u64) -> Option<Call> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(CALL_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT seq, tool, arguments, result, state FROM codemode_calls WHERE execution_id = ? AND seq = ?",
+        [bsqlite.OwnedVal.Int(id.to_i64()), bsqlite.OwnedVal.Int(seq.to_i64())],
+    )?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(Call {
+        seq: int_at(rows, 0, 0),
+        tool: text_at(rows, 0, 1),
+        arguments: text_at(rows, 0, 2),
+        result: text_at(rows, 0, 3),
+        state: text_at(rows, 0, 4),
+    })
+}
+
+/// How many calls a run made.
+pub fn call_count(path: str, id: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(CALL_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT COUNT(*) FROM codemode_calls WHERE execution_id = ?",
+        [bsqlite.OwnedVal.Int(id.to_i64())],
+    )?
+    int_at(rows, 0, 0)
+}
+
+/// Where an approval points back to.
+///
+/// The approval row names the tool a person is being asked about. This
+/// says WHICH run that tool was called from, and which call in it, so the
+/// run can be picked up again and the call can run for real.
+pub struct Link {
+    pub execution_id: u64
+    pub seq: u64
+}
+
+/// Remember that an approval belongs to a call in a run.
+pub fn link_approval(path: str, approval_id: u64, execution_id: u64, seq: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(LINK_SCHEMA)?
+    db.exec_params(
+        "INSERT OR REPLACE INTO codemode_approvals (approval_id, execution_id, seq) VALUES (?, ?, ?)",
+        [
+            bsqlite.OwnedVal.Int(approval_id.to_i64()),
+            bsqlite.OwnedVal.Int(execution_id.to_i64()),
+            bsqlite.OwnedVal.Int(seq.to_i64()),
+        ],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// Where an approval points back to, if it points anywhere.
+pub fn approval_link(path: str, approval_id: u64) -> Option<Link> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(LINK_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT execution_id, seq FROM codemode_approvals WHERE approval_id = ?",
+        [bsqlite.OwnedVal.Int(approval_id.to_i64())],
+    )?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(Link { execution_id: int_at(rows, 0, 0), seq: int_at(rows, 0, 1) })
+}
+
+/// Remember what a step gave back, so a replay can give it back again.
+pub fn record_step(path: str, id: u64, name: str, value: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(STEP_SCHEMA)?
+    db.exec_params(
+        "INSERT OR REPLACE INTO codemode_steps (execution_id, name, value) VALUES (?, ?, ?)",
+        [
+            bsqlite.OwnedVal.Int(id.to_i64()),
+            bsqlite.OwnedVal.text(name),
+            bsqlite.OwnedVal.text(value),
+        ],
+    )?
+    db.total_changes().to_u64()
+}
+
+/// What a step gave back last time, if it did.
+pub fn step_at(path: str, id: u64, name: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(STEP_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT value FROM codemode_steps WHERE execution_id = ? AND name = ?",
+        [bsqlite.OwnedVal.Int(id.to_i64()), bsqlite.OwnedVal.text(name)],
+    )?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(text_at(rows, 0, 0))
+}
+
+/// Every run of this conversation, newest first.
+pub fn executions(path: str, limit: u64) -> Vec<Execution> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(EXEC_SCHEMA)?
+    let rows = db.query_params(
+        "SELECT id, session_id, code, state, pending_seq FROM codemode_executions ORDER BY id DESC LIMIT ?",
+        [bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    let out: Vec<Execution> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(Execution {
+            id: int_at(rows, r, 0),
+            session_id: text_at(rows, r, 1),
+            code: text_at(rows, r, 2),
+            state: text_at(rows, r, 3),
+            pending_seq: int_at(rows, r, 4),
+        })
+    }
+    out
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}

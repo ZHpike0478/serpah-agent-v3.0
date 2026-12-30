@@ -1,0 +1,325 @@
+namespace agent_tests8
+
+/// A file that is not there is not an error.
+priv fn drop_file(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// A skill the agent writes is a skill the agent can read.
+test "a written skill reads back with its name and description" {
+    provide { http.Client.Host } {
+        let dir = "agent_test_skills"
+        let _ = drop_file("${dir}/how-to-greet/SKILL.md")
+        let skill = agent.skills.NewSkill {
+            name: "how-to-greet",
+            description: "How to greet somebody.",
+            body: "Say hello. Then stop.",
+        }
+        let path = match agent.skills.write(dir, skill) {
+            .Some(p) => p,
+            .None => fail std.NotFound {},
+        }
+        assert path == "${dir}/how-to-greet/SKILL.md"
+        let read = match try { agent.skills.read(path)? } catch { std.NotFound { .. } => .None } {
+            .Some(s) => s,
+            .None => fail std.NotFound {},
+        }
+        assert read.name == "how-to-greet"
+        assert read.description == "How to greet somebody."
+        assert read.body.contains("Say hello")
+    }
+}
+
+/// A name that could reach outside the skills directory is refused.
+test "a skill name that could escape is refused" {
+    assert agent.skills.safe_name("good-name") == "good-name"
+    assert agent.skills.safe_name("../escape") == ""
+    assert agent.skills.safe_name("a/b") == ""
+    assert agent.skills.safe_name("") == ""
+    provide { http.Client.Host } {
+        let dir = "agent_test_skills2"
+        let skill = agent.skills.NewSkill {
+            name: "../escape",
+            description: "no",
+            body: "no",
+        }
+        assert agent.skills.write(dir, skill) is .None
+    }
+}
+
+/// A description with a newline in it would end the front matter early.
+test "a description with a newline in it stays on one line" {
+    provide { http.Client.Host } {
+        let dir = "agent_test_skills3"
+        let skill = agent.skills.NewSkill {
+            name: "two-lines",
+            description: "first line\nsecond line",
+            body: "the body",
+        }
+        let path = match agent.skills.write(dir, skill) {
+            .Some(p) => p,
+            .None => fail std.NotFound {},
+        }
+        let read = match try { agent.skills.read(path)? } catch { std.NotFound { .. } => .None } {
+            .Some(s) => s,
+            .None => fail std.NotFound {},
+        }
+        assert read.description == "first line second line"
+        assert read.body == "the body"
+    }
+}
+
+/// Switching a skill on writes the skills key and nothing else.
+///
+/// It matters that nothing else is written: saving the whole settings
+/// would write the defaults for every other key, and a base that was
+/// never saved would then look saved - and a saved base beats the
+/// environment, so it would quietly change where the agent talks to.
+test "switching a skill on writes only the skills key" {
+    provide { http.Client.Host } {
+        let path = "agent_test_config8.sqlite"
+        drop_file(path)
+        agent.config.enable_skill(path, "one")?
+        assert agent.config.has_setting(path, "skills")?
+        assert !agent.config.has_setting(path, "base")?
+        assert !agent.config.has_setting(path, "model")?
+        let s = agent.config.load(path)?
+        assert s.skills.len() == 1
+        assert s.skills[0] == "one"
+        // Switching the same one on again changes nothing.
+        agent.config.enable_skill(path, "one")?
+        let again = agent.config.load(path)?
+        assert again.skills.len() == 1
+    }
+}
+
+/// The skills come from every agent on this machine.
+test "skills are found in every root" {
+    provide { http.Client.Host } {
+        let one = "agent_test_root_one"
+        let two = "agent_test_root_two"
+        let _ = std.sys.Fs.remove("${one}/first/SKILL.md") ?? ()
+        let _ = std.sys.Fs.remove("${two}/second/SKILL.md") ?? ()
+        let skill_one = agent.skills.NewSkill {
+            name: "first",
+            description: "The first one.",
+            body: "the body of the first",
+        }
+        let skill_two = agent.skills.NewSkill {
+            name: "second",
+            description: "The second one.",
+            body: "the body of the second",
+        }
+        let _ = agent.skills.write(one, skill_one)
+        let _ = agent.skills.write(two, skill_two)
+
+        let roots: Vec<agent.skills.Root> = [
+            agent.skills.Root { name: "one", dir: one },
+            agent.skills.Root { name: "two", dir: two },
+        ]
+        let found = agent.skills.all(roots)
+        assert found.len() == 2
+        // Each skill is found, and it says which root it came from.
+        let ones: u64 = 0
+        let twos: u64 = 0
+        for f in found {
+            if f.root == "one" {
+                ones += 1
+            }
+            if f.root == "two" {
+                twos += 1
+            }
+        }
+        assert ones == 1
+        assert twos == 1
+    }
+}
+
+/// The files beside a skill are part of the skill.
+test "the files beside a skill are listed" {
+    provide { http.Client.Host } {
+        let dir = "agent_test_skill_files"
+        let _ = std.sys.Fs.remove("${dir}/with-files/SKILL.md") ?? ()
+        let _ = std.sys.Fs.remove("${dir}/with-files/notes.md") ?? ()
+        let skill = agent.skills.NewSkill {
+            name: "with-files",
+            description: "A skill with a file beside it.",
+            body: "the body",
+        }
+        let path = match agent.skills.write(dir, skill) {
+            .Some(p) => p,
+            .None => fail std.NotFound {},
+        }
+        std.sys.write_text("${dir}/with-files/notes.md", "the notes")?
+        let files = agent.skills.supporting_files(path)
+        assert files.len() == 1
+        assert files[0].contains("notes.md")
+    }
+}
+
+/// The recording goes to the engine as a multipart body.
+test "a recording becomes a multipart body" {
+    let body = agent.voice.multipart("BOUND", "recording.webm", [1u8, 2u8, 3u8])
+    let text = std.bytes.to_str(body) ?? ""
+    assert text.contains("BOUND")
+    assert text.contains("name=\"file\"")
+    assert text.contains("filename=\"recording.webm\"")
+    assert text.contains("audio/webm")
+    assert text.ends_with("--BOUND--\r\n")
+}
+
+/// The shape holds the answer to it.
+test "a number shape leaves a bare number alone" {
+    assert agent.shape.apply("499", agent.shape.Shape.Number) == "499"
+}
+
+test "a number shape takes the number out of a sentence" {
+    assert agent.shape.apply("There are 499 lines.", agent.shape.Shape.Number) == "499"
+    assert agent.shape.apply("499 lines contain the word.", agent.shape.Shape.Number) == "499"
+}
+
+test "a number shape leaves an answer it cannot make fit" {
+    // Two numbers: which one was meant is not knowable, so the answer
+    // is left as it is rather than guessed at.
+    let two = "There are 500 lines and 499 of them contain the word."
+    assert agent.shape.apply(two, agent.shape.Shape.Number) == two
+}
+
+test "a line shape takes one line" {
+    assert agent.shape.apply("line 137: ordinary filler content", agent.shape.Shape.Line) == "line 137: ordinary filler content"
+}
+
+test "a line shape skips a preamble" {
+    assert agent.shape.apply("Here it is:\nline 137: ordinary filler content", agent.shape.Shape.Line) == "line 137: ordinary filler content"
+}
+
+test "a line shape takes the quotes off" {
+    assert agent.shape.apply("\"line 137: ordinary filler content\"", agent.shape.Shape.Line) == "line 137: ordinary filler content"
+}
+
+test "any shape changes nothing" {
+    let answer = "499 lines in the file contain the word."
+    assert agent.shape.apply(answer, agent.shape.Shape.Any) == answer
+}
+
+test "a shape is read from its name" {
+    assert agent.shape.parse("number") is agent.shape.Shape.Number
+    assert agent.shape.parse("LINE") is agent.shape.Shape.Line
+    assert agent.shape.parse("") is agent.shape.Shape.Any
+    assert agent.shape.parse("something else") is agent.shape.Shape.Any
+}
+
+/// A memory source is asked a question and answers.
+test "a markdown source finds the notes that match" {
+    provide { http.Client.Host } {
+        let dir = "agent_test_source_notes"
+        let _ = std.sys.Fs.remove("${dir}/about-ownership.md") ?? ()
+        let _ = std.sys.Fs.remove("${dir}/unrelated.md") ?? ()
+        let _ = try { std.sys.Fs.create_dir(dir)? } catch { std.sys.IoError { .. } => () }
+        let about = "---\nname: about-ownership\n---\n\n# Ownership and borrow\n\nA borrow is a loan.\n"
+        let other = "---\nname: unrelated\n---\n\n# Something else\n\nNothing to do with it.\n"
+        std.sys.write_text("${dir}/about-ownership.md", about)?
+        std.sys.write_text("${dir}/unrelated.md", other)?
+        let source = agent.sources.Source {
+            name: "notes",
+            kind: "markdown",
+            address: dir.clone(),
+            writable: false,
+        }
+        let answer = agent.sources.query(source, "ownership and borrow", "C:/Windows/system32/cmd.exe", ".")
+        assert answer.note.len() == 0
+        assert answer.hits.len() == 1
+        // The hit carries the title AND the note's own words around the
+        // match, so the agent gets the answer and not just a name.
+        assert answer.hits[0].text.contains("Ownership and borrow")
+        assert answer.hits[0].text.contains("A borrow is a loan")
+        let _ = std.sys.Fs.remove("${dir}/about-ownership.md") ?? ()
+        let _ = std.sys.Fs.remove("${dir}/unrelated.md") ?? ()
+    }
+}
+
+/// A source that is not there says so.
+test "a source of an unknown kind says so" {
+    provide { http.Client.Host } {
+        let source = agent.sources.Source {
+            name: "nowhere",
+            kind: "carrier-pigeon",
+            address: "",
+            writable: false,
+        }
+        let answer = agent.sources.query(source, "anything", "C:/Windows/system32/cmd.exe", ".")
+        assert answer.hits.len() == 0
+        assert answer.note.contains("carrier-pigeon")
+    }
+}
+
+/// The agent is told what it can ask.
+test "the system prompt names the memory sources" {
+    provide { http.Client.Host } {
+        let mem = "agent_test_source_memory.sqlite"
+        let _ = std.sys.Fs.remove(mem) ?? ()
+        let _ = agent.memory.init(mem)?
+        let cfg = agent.runner.Config {
+            base: "https://example.invalid/v1",
+            key: "",
+            model: "test-model",
+            mem_path: mem,
+            name: "Seraph Agent",
+            shell: "C:/Windows/system32/cmd.exe",
+            soul: "",
+            skills: "",
+            toolsets: ["files", "shell", "memory"],
+            artifact_db: "artifacts.sqlite",
+            session_id: "",
+            sources: [agent.sources.Source { name: "coding_brain", kind: "markdown", address: "notes", writable: false }],
+            shape: "",
+            mem_source: "",
+            config_db: "config.sqlite",
+            skill_roots: [],
+            is_windows: false,
+            approvals_mode: "off",
+            approval_db: "approvals.sqlite",
+        }
+        let prompt = agent.runner.debug_system(cfg)?
+        assert prompt.contains("coding_brain")
+    }
+}
+
+/// A sub-agent cannot run commands and cannot create further agents.
+test "a sub-agent has fewer tools than its parent" {
+    let cfg = agent.runner.Config {
+        base: "https://example.invalid/v1",
+        key: "",
+        model: "test-model",
+        mem_path: "mem.sqlite",
+        name: "Parent",
+        shell: "cmd.exe",
+        soul: "the parent's instructions",
+        skills: "",
+        toolsets: ["files", "shell", "memory", "extend"],
+        artifact_db: "art.sqlite",
+        session_id: "s1",
+        approvals_mode: "manual",
+        approval_db: "appr.sqlite",
+        is_windows: false,
+        config_db: "config.sqlite",
+        skill_roots: [agent.skills.Root { name: "test", dir: "skills" }],
+        mem_source: "",
+        shape: "",
+        sources: [],
+    }
+    let sub = agent.agents.sub_agent_config(cfg, "a reviewer", "read this file")
+    assert sub.toolsets.len() == 2
+    assert sub.toolsets.contains("files")
+    assert sub.toolsets.contains("memory")
+    assert !sub.toolsets.contains("shell")
+    assert !sub.toolsets.contains("extend")
+    // Its own instructions, and not the parent's.
+    assert sub.soul.contains("a reviewer")
+    assert !sub.soul.contains("the parent's instructions")
+    assert sub.name == "a reviewer"
+    // Everything else is the same agent.
+    assert sub.base == cfg.base
+    assert sub.model == cfg.model
+    assert sub.mem_path == cfg.mem_path
+}

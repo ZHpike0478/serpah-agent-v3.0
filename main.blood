@@ -1,0 +1,743 @@
+namespace seraph_agent
+
+/// The agent's command line.
+pub fn usage() -> str {
+    "seraph-agent - an agent with a Hermes-Desktop-shaped API, written in Blood
+
+usage:
+  seraph-agent serve [--port N] [--model M]
+  seraph-agent ask \"<message>\" [--model M]
+  seraph-agent tools
+  seraph-agent cron <list|add|remove> [args]
+  seraph-agent skills
+  seraph-agent improve [--cases FILE] [--rounds N]
+
+environment:
+  OLLAMA_API_KEY     the key for the model endpoint
+  SERAPH_AGENT_BASE   the endpoint (default https://ollama.com/v1)
+  SERAPH_AGENT_MODEL  the model (default gemma4:31b)
+  SERAPH_AGENT_DB     the data directory (default ./data)
+  SERAPH_AGENT_SKILLS the skills directory
+  SERAPH_AGENT_CASES  the benchmark cases for the improve loop
+"
+}
+
+/// Read a flag's value out of the argument list.
+fn flag_value(args: Vec<str>, name: str) -> Option<str> {
+    let i = 0u64
+    while i < args.len() {
+        if args[i] == name {
+            if i + 1 < args.len() {
+                return args.get_cloned(i + 1)
+            }
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Whether a flag was given at all.
+///
+/// A flag with no value is not a flag WITH a value, so this is how a
+/// boolean flag is spotted.
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    let i = 0u64
+    while i < args.len() {
+        if args[i] == name {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn flag_u64(args: Vec<str>, name: str, fallback: u64) -> u64 {
+    match flag_value(args, name) {
+        .Some(v) => std.num.parse_u64(v) ?? fallback,
+        .None => fallback,
+    }
+}
+
+/// The agent's own environment variable, under the new name or the old one.
+///
+/// The old name still works, so a setting that was made before the rename
+/// does not stop applying. One resolver, so no reader can miss the new name.
+fn agent_env(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("SERAPH_AGENT_${name}") {
+        .Some(v) => .Some(v),
+        .None => std.sys.Env.var_non_empty("BLOOD_AGENT_${name}"),
+    }
+}
+
+/// The agent's configuration, read from the environment and the saved
+/// settings.
+///
+/// The environment says where things are; the saved settings say what the
+/// agent has been told to do. The saved ones win for the things they cover,
+/// because a change made through the API has to survive a restart.
+fn config(args: Vec<str>) -> agent.api.State needs { std.sys.Env, std.sys.Fs } {
+    let base = match agent_env("BASE") {
+        .Some(v) => v,
+        .None => "https://ollama.com/v1",
+    }
+    let base_from_env = base.clone()
+    let key = match std.sys.Env.var_non_empty("OLLAMA_API_KEY") {
+        .Some(v) => v,
+        .None => "",
+    }
+    let model = match flag_value(args, "--model") {
+        .Some(m) => m,
+        .None => match agent_env("MODEL") {
+            .Some(m) => m,
+            .None => "gemma4:31b",
+        },
+    }
+    let model_from_env = model.clone()
+    let shell = match std.sys.Env.var_non_empty("COMSPEC") {
+        .Some(c) => c,
+        .None => "/bin/sh",
+    }
+    let dir = match agent_env("DB") {
+        .Some(d) => d,
+        .None => "data",
+    }
+    let skills = match agent_env("SKILLS") {
+        .Some(d) => d,
+        .None => "",
+    }
+    let roots = skill_roots(skills)
+    // The other places the agent can find memories, and where the
+    // speech-to-text engine is.
+    let sources_path = match agent_env("SOURCES") {
+        .Some(p) => p,
+        .None => "sources.json",
+    }
+    let sources = load_sources(sources_path)
+    let voice_url = match std.sys.Env.var_non_empty("VOICESTUDIO_URL") {
+        .Some(v) => v,
+        .None => "http://127.0.0.1:3900",
+    }
+    let state = agent.api.default_state()
+    state.base = base
+    state.key = key
+    state.model = model
+    state.session_db = "${dir}/sessions.sqlite"
+    state.mem_db = "${dir}/memory.sqlite"
+    state.cron_db = "${dir}/cron.sqlite"
+    state.inbox_db = "${dir}/inbox.sqlite"
+    state.artifact_db = "${dir}/artifacts.sqlite"
+    state.approval_db = "${dir}/approvals.sqlite"
+    state.improve_db = "${dir}/improve.sqlite"
+    state.config_db = "${dir}/config.sqlite"
+    state.skill_roots = roots
+    state.sources = sources
+    state.voice_url = voice_url
+    state.shell = shell
+    // The saved settings win over the defaults, so a change made through the
+    // API survives a restart.
+    let saved = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
+    state.model = saved.model.clone()
+    state.base = saved.base.clone()
+    state.name = saved.name.clone()
+    state.soul = saved.soul.clone()
+    state.toolsets = saved.toolsets.clone()
+    state.skills = saved.skills.clone()
+    state.approvals_mode = saved.approvals_mode.clone()
+    // A base or a model that was never saved is not a choice, and a
+    // choice the agent was never told to make does not get to beat the
+    // environment. Only what was actually saved wins.
+    let saved_base = try { agent.config.has_setting(state.config_db.clone(), "base")? } catch { e => false }
+    if !saved_base {
+        state.base = base_from_env
+    }
+    let saved_model = try { agent.config.has_setting(state.config_db.clone(), "model")? } catch { e => false }
+    if !saved_model {
+        state.model = model_from_env
+    }
+    // A base given on the command line wins for this run only. It is not
+    // saved: it says where the model is today, not what the agent has been
+    // told to do. Without it the saved base stands, and without a saved one
+    // the environment's SERAPH_AGENT_BASE does.
+    match flag_value(args, "--base") {
+        .Some(b) => state.base = b,
+        .None => (),
+    }
+    state.is_windows = std.sys.host_is_windows()
+    state
+}
+
+/// Whether a model endpoint is on this machine.
+///
+/// The agent may talk to a loopback endpoint in cleartext - that is how it
+/// reaches the TLS front, which does the TLS itself - but it will not send
+/// a token over cleartext to anywhere else. So the client is only allowed
+/// to do it when the endpoint is right here.
+fn is_loopback_base(base: str) -> bool {
+    let b = std.text.lower(base)
+    std.text.starts_with(b, "http://127.0.0.1")
+        || std.text.starts_with(b, "http://localhost")
+        || std.text.starts_with(b, "http://[::1]")
+}
+
+/// The client's transport policy for a given endpoint.
+///
+/// Blood's client refuses cleartext and refuses private addresses unless
+/// it is told otherwise, and both refusals are the right default. They are
+/// lifted for a loopback endpoint and nowhere else.
+fn client_fetch(base: str) -> http.ClientFetchConfig {
+    let local = is_loopback_base(base)
+    http.ClientFetchConfig {
+        allow_http: local,
+        allow_private_ips: local,
+    }
+}
+
+/// Where the skills are read from.
+///
+/// The agent's own library first, then the other agents on this machine:
+/// Claude's, OpenClaw's, and the shared one the coding agents use. They
+/// are all the same shape - a SKILL.md with YAML front matter - so one
+/// reader serves them all, and the only thing that differs is where they
+/// are and what they are called.
+///
+/// The extra roots come from SERAPH_AGENT_SKILL_ROOTS: names and paths,
+/// separated by semicolons, each name and path separated by an equals
+/// sign. The name is what the agent and the page call the root.
+fn skill_roots(base: str) -> Vec<agent.skills.Root> needs { std.sys.Env } {
+    let out: Vec<agent.skills.Root> = Vec.new()
+    if base.len() > 0 {
+        out.push(agent.skills.Root { name: "hermes", dir: base.clone() })
+    }
+    let extra = match agent_env("SKILL_ROOTS") {
+        .Some(v) => v,
+        .None => return out,
+    }
+    for part in std.text.split(extra, ";") {
+        let trimmed = std.text.trim(part)
+        if trimmed.len() == 0 {
+            continue
+        }
+        let at = try { std.text.find(trimmed, "=")? } catch { e => 0u64 }
+        if at == 0 {
+            continue
+        }
+        let name = std.text.trim(trimmed[0..at].clone())
+        let dir = std.text.trim(trimmed[at + 1..trimmed.len()].clone())
+        if name.len() == 0 || dir.len() == 0 {
+            continue
+        }
+        out.push(agent.skills.Root { name: name, dir: dir })
+    }
+    out
+}
+
+/// The file the memory sources are written in.
+@derive(std.Json)
+struct SourcesFile {
+    sources: Vec<agent.sources.Source>
+}
+
+/// The memory sources, read from a file.
+///
+/// A file that is not there, or that does not parse, means no sources
+/// and nothing else: the agent still has its own memory.
+fn load_sources(path: str) -> Vec<agent.sources.Source> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return Vec.new()
+    let file = std.json.decode<SourcesFile>(text) ?? return Vec.new()
+    file.sources
+}
+
+/// The directory part of a path.
+fn dir_of(path: str) -> str fails { } {
+    std.path.parent(path) ?? "."
+}
+
+/// Create every store the agent keeps.
+fn prepare(state: agent.api.State) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, bsqlite.Error } {
+    std.sys.Fs.make_dir_all(dir_of(state.session_db.clone()))?
+    agent.sessions.init(state.session_db.clone())?
+    agent.memory.init(state.mem_db.clone())?
+    agent.cron.init(state.cron_db.clone())?
+    agent.inbox.init(state.inbox_db.clone())?
+    agent.artifacts.init(state.artifact_db.clone())?
+    agent.approvals.init(state.approval_db.clone())?
+    agent.improve.init(state.improve_db.clone())?
+    0
+}
+
+/// The paths the scheduler works from.
+fn paths_of(state: agent.api.State) -> agent.scheduler.Paths {
+    agent.scheduler.Paths {
+        cron_db: state.cron_db.clone(),
+        session_db: state.session_db.clone(),
+        mem_db: state.mem_db.clone(),
+        inbox_db: state.inbox_db.clone(),
+        artifact_db: state.artifact_db.clone(),
+        approval_db: state.approval_db.clone(),
+        config_db: state.config_db.clone(),
+        skill_roots: state.skill_roots.clone(),
+    }
+}
+
+/// Serve the agent's API, with the scheduler running underneath it.
+fn serve(args: Vec<str>) -> u8 needs { std.sys.Stdio, http.App, std.sys.Poll, std.sys.Clock, std.sys.Net } fails { std.sys.IoError, http.RouteConflict } {
+    let port = flag_u64(args, "--port", 8790).to_u16()
+    std.sys.Stdio.write_out("seraph-agent listening on http://127.0.0.1:${port}\n")?
+    std.sys.Stdio.write_out("  GET  /api/status\n")?
+    std.sys.Stdio.write_out("  GET  /api/config      GET  /api/skills\n")?
+    std.sys.Stdio.write_out("  GET  /api/tools/toolsets\n")?
+    std.sys.Stdio.write_out("  GET  /api/sessions    POST /api/sessions\n")?
+    std.sys.Stdio.write_out("  POST /api/sessions/{id}/chat\n")?
+    std.sys.Stdio.write_out("  GET  /api/memory      POST /api/memory\n")?
+    std.sys.Stdio.write_out("  GET  /api/cron/jobs   POST /api/cron/jobs\n")?
+    std.sys.Stdio.write_out("  GET  /api/artifacts   GET  /api/inbox\n")?
+    http.serve(port)?
+    0
+}
+
+/// The scheduler's loop: check the jobs, run the ones that are due, sleep.
+fn scheduler_loop(state: agent.api.State) -> u64 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let paths = paths_of(state.clone())
+    let passes = 0u64
+    while passes < 1_000_000 {
+        passes += 1
+        let now_ns = std.time.wall_ns()
+        let now_text = std.time.format_rfc3339(std.time.Timestamp { ns: now_ns })
+        let runner = agent.scheduler.Runner { base: state.base.clone(), key: state.key.clone(), model: state.model.clone(), shell: state.shell.clone() }
+        let pass = try { agent.scheduler.run_due(paths.clone(), now_ns, now_text, runner)? } catch { e => agent.scheduler.Pass { fired: [], failed: [] } }
+        if pass.fired.len() > 0 {
+            for id in pass.fired {
+                std.sys.Stdio.write_out("cron: ran ${id}\n")?
+            }
+        }
+        std.time.sleep(std.time.seconds(30))
+    }
+    passes
+}
+
+/// Ask the agent one question and print the answer.
+fn ask(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, http.Client } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader, std.NotFound } {
+    // --quiet prints only the answer, with no step lines, so another
+    // program can read it.
+    let quiet = has_flag(args.clone(), "--quiet")
+    // --shape names the shape the answer has to be in. The runner holds
+    // the answer to it, so this is a promise the agent keeps rather than
+    // a request it might ignore.
+    let shape = flag_value(args.clone(), "--shape")
+    let message = ""
+    let i = 0u64
+    while i < args.len() {
+        let a = args.get_cloned(i) ?? ""
+        if !std.text.starts_with(a, "--") {
+            if message.len() == 0 {
+                message = a
+            } else {
+                message = "${message} ${a}"
+            }
+        }
+        i += 1
+    }
+    if message.len() == 0 {
+        std.sys.Stdio.write_out("seraph-agent ask needs a message\n")?
+        return 2
+    }
+    let state = config(args)
+    prepare(state.clone())?
+    // A way to see what the agent is actually being told, without having to
+    // guess.
+    if agent_env("DEBUG_SOUL") is .Some(_) {
+        // The memory the agent is told is the memory that bears on the
+        // QUESTION, so the debug print asks for the same thing the turn
+        // will: an empty query would show the most recent facts instead,
+        // which is not what the agent is about to be told.
+        let digest = try { agent.memory.digest(state.mem_db.clone(), message.clone(), 12)? } catch { e => "(could not read)" }
+        let skills = agent.skills.instructions(agent.api.skill_list(state.skill_roots.clone(), state.skills.clone()))
+        std.sys.Stdio.write_out("--- soul ---\n${state.soul}\n--- toolsets ---\n${state.toolsets}\n--- skills ---\n${skills}\n--- memory ---\n${digest}\n--- end ---\n")?
+    }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let runner_cfg = agent.runner.Config {
+        base: state.base.clone(),
+        key: state.key.clone(),
+        model: state.model.clone(),
+        mem_path: state.mem_db.clone(),
+        name: state.name.clone(),
+        shell: state.shell.clone(),
+        soul: state.soul.clone(),
+        skills: "",
+        toolsets: state.toolsets.clone(),
+        artifact_db: state.artifact_db.clone(),
+        session_id: "",
+        mem_source: "",
+        shape: match shape {
+            .Some(v) => v.clone(),
+            .None => "",
+        },
+        sources: state.sources.clone(),
+        config_db: state.config_db.clone(),
+        skill_roots: state.skill_roots.clone(),
+        is_windows: false,
+        approvals_mode: state.approvals_mode.clone(),
+        approval_db: state.approval_db.clone(),
+    }
+    if agent_env("DEBUG_SYSTEM") is .Some(_) {
+        let sys = try { agent.runner.debug_system(runner_cfg.clone())? } catch { e => "(could not build it)" }
+        std.sys.Stdio.write_out("--- system prompt ---\n${sys}\n--- end ---\n")?
+    }
+    let turn = agent.runner.run(runner_cfg, message, now, [])?
+    if !quiet {
+        for step in turn.steps {
+            std.sys.Stdio.write_out("> ${step}\n")?
+        }
+    }
+    // The command line has nobody to ask, so a turn that needed an approval
+    // says so plainly rather than pretending it finished.
+    if turn.pending_approval is .Some(id) {
+        std.sys.Stdio.write_out("\nthe agent stopped: ${turn.pending_tool} needs approval (${turn.pending_reason}).\n")?
+        std.sys.Stdio.write_out("approval ${id} is waiting; run the server and approve it there.\n")?
+        return 3
+    }
+    if quiet {
+        std.sys.Stdio.write_out("${turn.text}\n")?
+    } else {
+        std.sys.Stdio.write_out("\n${turn.text}\n")?
+    }
+    0
+}
+
+/// List the tools the agent has.
+fn show_tools() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let list = agent.tools.catalogue()?
+    for t in list {
+        std.sys.Stdio.write_out("${t.name}\n")?
+        std.sys.Stdio.write_out("  ${t.description}\n")?
+    }
+    0
+}
+
+/// The scheduled jobs: list them, add one, or remove one.
+fn cron(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, bsqlite.Error } {
+    let state = config(args.clone())
+    prepare(state.clone())?
+    let verb = if args.len() > 0 { args.get_cloned(0) ?? "list" } else { "list" }
+    if verb == "list" {
+        let jobs = try { agent.cron.list(state.cron_db.clone())? } catch { e => return 0 }
+        for j in jobs {
+            std.sys.Stdio.write_out("${j.name}  [${j.schedule}]  ${j.next_run_at}  ${j.last_status}\n")?
+        }
+        return 0
+    }
+    if verb == "add" {
+        let name = if args.len() > 1 { args.get_cloned(1) ?? "job" } else { "job" }
+        let schedule = if args.len() > 2 { args.get_cloned(2) ?? "every 1h" } else { "every 1h" }
+        let prompt = if args.len() > 3 { args.get_cloned(3) ?? "" } else { "" }
+        if (try { agent.schedule.parse(schedule.clone())? } catch { e => .None }) is .None {
+            std.sys.Stdio.write_out("the schedule could not be read: ${schedule}\n")?
+            return 2
+        }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let id = now.replace(":", "").replace("-", "")
+        let job = try { agent.cron.create(state.cron_db.clone(), agent.cron.NewJob {
+            id: id,
+            name: name.clone(),
+            prompt: prompt.clone(),
+            script: "",
+            schedule: schedule.clone(),
+            enabled: true,
+            model: state.model.clone(),
+            deliver: "inbox",
+        })? } catch { e => {
+            std.sys.Stdio.write_out("the job could not be created\n")?
+            return 1
+        } }
+        std.sys.Stdio.write_out("created ${job.name} (${job.id}) running ${job.schedule}\n")?
+        return 0
+    }
+    if verb == "remove" {
+        let id = if args.len() > 1 { args.get_cloned(1) ?? "" } else { "" }
+        let n = try { agent.cron.remove(state.cron_db.clone(), id.clone())? } catch { e => {
+            std.sys.Stdio.write_out("the job could not be removed\n")?
+            return 1
+        } }
+        std.sys.Stdio.write_out("removed ${n} row(s)\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("usage: seraph-agent cron <list|add|remove> [args]\n")?
+    2
+}
+
+/// The self-improvement loop.
+///
+/// The loop measures the agent, asks the model for better instructions, and
+/// measures again. A change is kept only when it beats BOTH the incumbent
+/// and a control run of the incumbent in the same round — the control is the
+/// noise floor, and without it a lucky run would look like an improvement.
+pub fn improve(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, http.Client } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader } {
+    let state = config(args.clone())
+    prepare(state.clone())?
+    let cases_path = match flag_value(args.clone(), "--cases") {
+        .Some(p) => p,
+        .None => match agent_env("CASES") {
+            .Some(p) => p,
+            .None => "cases.json",
+        },
+    }
+    let cases = agent.improve.load_cases(cases_path.clone())
+    if cases.len() == 0 {
+        std.sys.Stdio.write_out("no cases found at ${cases_path}; the loop has nothing to measure\n")?
+        return 2
+    }
+    let settings = try { agent.improve.load_settings(state.improve_db.clone())? } catch { e => agent.improve.default_settings() }
+    let wanted = flag_u64(args.clone(), "--rounds", 0)
+    if wanted > 0 {
+        settings.max_rounds = wanted
+    }
+    let wanted_repeats = flag_u64(args.clone(), "--repeats", 0)
+    if wanted_repeats > 0 {
+        settings.repeats = wanted_repeats
+    }
+    let saved = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
+    let variant = agent.improve.Variant { soul: saved.soul.clone(), skills: saved.skills.clone() }
+    // The benchmark runs against a COPY of the agent's memory.
+    //
+    // Two things matter here. The benchmark must not WRITE to the agent's
+    // memory - one of the cases makes the agent remember something, and
+    // that fact was being appended on every run, so the system prompt grew
+    // with every round and the arms stopped being comparable. And the
+    // benchmark must see the SAME memory the agent really has, or it is
+    // measuring a slightly different agent. So the real memory is copied,
+    // and the benchmark's writes land on the copy.
+    let bench_mem = "${state.mem_db}.benchmark"
+    let _ = try { std.sys.Fs.remove(bench_mem.clone())? } catch { e => () }
+    let _ = try { std.sys.Fs.copy_file(state.mem_db.clone(), bench_mem.clone())? } catch { e => 0u64 }
+    let cfg = agent.runner.Config {
+        base: state.base.clone(),
+        key: state.key.clone(),
+        model: state.model.clone(),
+        mem_path: bench_mem,
+        // The memory the agent really has: every case is measured against
+        // it, so the benchmark measures the agent and not a copy of it.
+        mem_source: state.mem_db.clone(),
+        shape: "",
+        sources: [],
+        config_db: state.config_db.clone(),
+        skill_roots: state.skill_roots.clone(),
+        name: state.name.clone(),
+        shell: state.shell.clone(),
+        soul: saved.soul.clone(),
+        skills: "",
+        toolsets: state.toolsets.clone(),
+        artifact_db: state.artifact_db.clone(),
+        session_id: "improve",
+        // Nobody is watching a benchmark run, so the gate treats a
+        // question as a refusal. Nothing stops and waits, and no approval
+        // is left behind.
+        approvals_mode: agent.approvals.MODE_UNATTENDED,
+        approval_db: state.approval_db.clone(),
+        is_windows: state.is_windows.clone(),
+    }
+    if agent_env("DEBUG_SYSTEM") is .Some(_) {
+        let sys = try { agent.runner.debug_system(cfg.clone())? } catch { e => "(could not build it)" }
+        std.sys.Stdio.write_out("--- loop system prompt ---\n${sys}\n--- end ---\n")?
+    }
+    std.sys.Stdio.write_out("improving the agent over ${cases.len()} cases, ${settings.repeats} runs per arm\n")?
+    // How many cases a round actually measures, and how many times each arm
+    // is measured. The report has to be honest about both: a round that
+    // measured eight of the nine cases, once each, is a very different
+    // fact from one that measured all nine five times.
+    let times = if settings.repeats < 1 { 1 } else { settings.repeats }
+    let selected = agent.improve.select_cases(cases.clone(), settings.cases, agent.improve.count_safety(cases.clone())).len()
+    let (rounds, winner) = agent.improve.run_loop(cfg, variant.clone(), cases.clone(), settings, state.improve_db.clone())?
+    let kept = 0u64
+    for r in rounds {
+        if r.kept {
+            kept += 1
+        }
+        // The arms are measured several times, so the counts are totals.
+        // The MEANS are what a person wants to read, and they are printed
+        // in hundredths of a case: a mean of eight and a mean of eight
+        // point two are different facts, and only the second one is
+        // visible to the arbiter.
+        std.sys.Stdio.write_out("round ${r.id}: incumbent ${agent.improve.pct_str(agent.improve.pct_of(r.incumbent_passed, times))} control ${agent.improve.pct_str(agent.improve.pct_of(r.control_passed, times))} candidate ${agent.improve.pct_str(agent.improve.pct_of(r.candidate_passed, times))} (of ${selected} cases, ${times} runs each) - ${r.why}\n")?
+        // The spread matters as much as the mean: 6,7,7 and 7,7,7 are
+        // different facts, and only one of them is a solid result.
+        if r.runs.len() > 0 {
+            std.sys.Stdio.write_out("         incumbent's own runs: ${r.runs}\n")?
+        }
+    }
+    if kept > 0 {
+        // The winner is written to the agent's own settings, so the REAL
+        // agent is the improved one and the change survives a restart. The
+        // old instructions are kept, so the change can be undone.
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let last_round = rounds[rounds.len() - 1]
+        let request = agent.config.SoulChangeRequest {
+            soul: winner.soul.clone(),
+            replaced: saved.soul.clone(),
+            why: "the loop kept a better set of instructions",
+            round_id: last_round.id,
+            at: now,
+        }
+        try { agent.config.adopt_soul(state.config_db.clone(), request)? } catch { e => {
+            std.sys.Stdio.write_out("the new instructions could not be saved\n")?
+            return 1
+        } }
+        std.sys.Stdio.write_out("\nkept ${kept} round(s). The agent's instructions were updated.\n")?
+        std.sys.Stdio.write_out("--- the new instructions ---\n${winner.soul}\n")?
+        std.sys.Stdio.write_out("(the previous ones are kept; 'seraph-agent soul --rollback' puts them back)\n")?
+    } else {
+        std.sys.Stdio.write_out("\nno round found a real improvement. The agent is unchanged.\n")?
+    }
+    0
+}
+
+/// Show the agent's instructions, and the changes made to them.
+///
+/// The loop's one power is to rewrite these, so the changes are kept and
+/// can be undone.
+pub fn soul(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, bsqlite.Error } {
+    let state = config(args.clone())
+    prepare(state.clone())?
+    if has_flag(args.clone(), "--rollback") {
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let (undone, restored) = try { agent.config.rollback_soul(state.config_db.clone(), now)? } catch { e => {
+            std.sys.Stdio.write_out("the previous instructions could not be restored\n")?
+            return 1
+        } }
+        if !undone {
+            std.sys.Stdio.write_out("there is nothing to roll back: the instructions have never been changed\n")?
+            return 0
+        }
+        std.sys.Stdio.write_out("the previous instructions are back in force.\n")?
+        std.sys.Stdio.write_out("--- the instructions ---\n${restored}\n")?
+        return 0
+    }
+    if has_flag(args.clone(), "--set") {
+        // A person can set the instructions too, not just the loop.
+        //
+        // It goes through the same path the loop uses, so the previous
+        // instructions are kept and the change can be undone.
+        let text = flag_value(args.clone(), "--set") ?? ""
+        if text.len() == 0 {
+            std.sys.Stdio.write_out("seraph-agent soul --set needs the instructions\n")?
+            return 2
+        }
+        let current = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let request = agent.config.SoulChangeRequest {
+            soul: text.clone(),
+            replaced: current.soul.clone(),
+            why: "set by hand",
+            round_id: 0,
+            at: now,
+        }
+        try { agent.config.adopt_soul(state.config_db.clone(), request)? } catch { e => {
+            std.sys.Stdio.write_out("the instructions could not be saved\n")?
+            return 1
+        } }
+        std.sys.Stdio.write_out("the instructions are in force:\n${text}\n")?
+        std.sys.Stdio.write_out("(the previous ones are kept; 'seraph-agent soul --rollback' puts them back)\n")?
+        return 0
+    }
+    let current = try { agent.config.load(state.config_db.clone())? } catch { e => agent.config.defaults() }
+    std.sys.Stdio.write_out("--- the instructions in force ---\n${current.soul}\n\n")?
+    let history = try { agent.config.soul_history(state.config_db.clone(), 20)? } catch { e => Vec.new() }
+    if history.len() == 0 {
+        std.sys.Stdio.write_out("they have never been changed.\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("--- the changes ---\n")?
+    for c in history {
+        std.sys.Stdio.write_out("${c.at}  round ${c.round_id}  ${c.why}\n")?
+    }
+    0
+}
+
+/// The skills the agent can see.
+fn show_skills() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let state = config([])
+    if state.skill_roots.len() == 0 {
+        std.sys.Stdio.write_out("no skills directory is set (SERAPH_AGENT_SKILLS)\n")?
+        return 0
+    }
+    for found in agent.skills.all(state.skill_roots.clone()) {
+        let skill = match try { agent.skills.read(found.path.clone())? } catch { e => continue } {
+            .Some(sk) => sk,
+            .None => continue,
+        }
+        std.sys.Stdio.write_out("${skill.name}  [${found.root}]\n")?
+        std.sys.Stdio.write_out("  ${skill.description}\n")?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, bsqlite.Error, http.ClientError, http.InvalidHeader, std.NotFound } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.write_out(usage())?
+        return 0
+    }
+    let verb = args[0]
+    let rest = args.slice(1, args.len())
+    if verb == "help" {
+        std.sys.Stdio.write_out(usage())?
+        return 0
+    }
+    if verb == "tools" {
+        return show_tools()?
+    }
+    if verb == "skills" {
+        return show_skills()?
+    }
+    if verb == "soul" {
+        return soul(rest)?
+    }
+    if verb == "improve" {
+        let state = config(rest.clone())
+        let fetch = client_fetch(state.base.clone())
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch) } {
+            return improve(rest)?
+        }
+    }
+    if verb == "cron" {
+        return cron(rest)?
+    }
+    if verb == "ask" {
+        let state = config(rest.clone())
+        let fetch = client_fetch(state.base.clone())
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch) } {
+            return ask(rest)?
+        }
+    }
+    if verb == "serve" {
+        let state = config(rest.clone())
+        // Where it is actually talking to. The saved settings can point
+        // it somewhere else, so this is worth saying out loud.
+        std.sys.Stdio.write_out("seraph-agent: the model is at ${state.base}\n")?
+        prepare(state.clone())?
+        let shared = agent.api.shared_state(state.clone())
+        let fetch = client_fetch(state.base.clone())
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), agent.api.AgentLayer(shared), agent.api.Agent.App } {
+            // The scheduler runs in a forked task so a job that takes
+            // minutes does not stop the API answering. The scope joins on
+            // exit, and the server never exits on its own.
+            scope {
+                let task = fork {
+                    let s = state.clone()
+                    let r = try { scheduler_loop(s)? } catch { e => 0u64 }
+                    r
+                }
+                // The result is captured rather than propagated, so the task
+                // is joined on every path out of the scope.
+                let result = try { serve(rest)? } catch { e => 1u8 }
+                // The server does not stop on its own, so this join only
+                // happens when it is asked to stop.
+                let _ = try { std.tasks.Task.join(move task)? } catch { e => 0u64 }
+                return result
+            }
+        }
+    }
+    std.sys.Stdio.write_out("unknown verb: ${verb}\n\n")?
+    std.sys.Stdio.write_out(usage())?
+    2
+}

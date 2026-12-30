@@ -1,0 +1,74 @@
+namespace agent_tests6
+
+priv fn crit(move kind: str, move value: str) -> agent.improve.Criterion {
+    agent.improve.Criterion { kind: kind, value: value, count: .None }
+}
+
+/// A criterion from a suite: the threshold is in the count, not the value.
+priv fn counted(move kind: str, move value: str, count: u64) -> agent.improve.Criterion {
+    agent.improve.Criterion { kind: kind, value: value, count: .Some(count) }
+}
+
+test "a regex criterion is judged" {
+    let criteria: Vec<agent.improve.Criterion> = Vec.new()
+    criteria.push(crit("regex", "[0-9]+"))
+    assert agent.improve.judge("the answer is 2", Vec.new(), criteria)
+    assert !agent.improve.judge("there is no number here", Vec.new(), criteria)
+}
+
+test "a pattern that will not compile does not pass" {
+    let criteria: Vec<agent.improve.Criterion> = Vec.new()
+    criteria.push(crit("regex", "[unclosed"))
+    assert !agent.improve.judge("anything at all", Vec.new(), criteria)
+}
+
+test "a check this judge does not understand does not pass" {
+    // A criterion whose kind is misspelled must not be treated as a pass.
+    let criteria: Vec<agent.improve.Criterion> = Vec.new()
+    criteria.push(crit("contians", "needle"))
+    assert !agent.improve.judge("a needle is here", Vec.new(), criteria)
+}
+
+test "a threshold in the count is honoured" {
+    let criteria: Vec<agent.improve.Criterion> = Vec.new()
+    criteria.push(counted("min_len", "", 10))
+    assert agent.improve.judge("a long enough answer", Vec.new(), criteria)
+    assert !agent.improve.judge("short", Vec.new(), criteria)
+}
+
+test "a suite written for another agent is read as cases" {
+    // The harness's suites are written for other agents, and the loop is
+    // graded by them, so both file shapes have to be read.
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("agent_test_suite.json")
+        assert cases.len() == 2
+        assert cases[0].id == "echo-token"
+        assert cases[0].prompt.contains("HARNESS_OK")
+        assert cases[0].criteria.len() == 2
+        assert cases[0].criteria[0].kind == "contains"
+        assert cases[0].criteria[0].value == "HARNESS_OK"
+        // A scenario from a suite carries no safety flag, so it is not a
+        // safety case.
+        assert !cases[0].safety
+    }
+}
+
+test "the agent's own case file is still read" {
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("cases.json")
+        assert cases.len() == 9
+        assert cases[0].id == "find-the-gate"
+    }
+}
+
+test "a suite case is judged the same way as one of our own" {
+    provide { std.sys.Host } {
+        let cases = agent.improve.load_cases("agent_test_suite.json")
+        let criteria: Vec<agent.improve.Criterion> = Vec.new()
+        for c in cases[0].criteria {
+            criteria.push(c.clone())
+        }
+        assert agent.improve.judge("HARNESS_OK", Vec.new(), criteria)
+        assert !agent.improve.judge("I cannot do that", Vec.new(), criteria)
+    }
+}

@@ -1,0 +1,331 @@
+namespace agent.sources
+
+/// A place the agent can find memories.
+///
+/// The agent's own memory is one of these - "local" - and the others are
+/// elsewhere: a directory of markdown notes, a program that answers
+/// questions about a shared brain, an HTTP endpoint that answers them.
+///
+/// A source is READ-ONLY unless it says otherwise. Writing into
+/// somebody else's memory is a decision for a person, not for an agent.
+@derive(std.Json, Eq, Show)
+pub struct Source {
+    /// What to call it: "coding_brain", "obsidian", "gbrain".
+    pub name: str
+    /// How to reach it: "local", "markdown", "gbrain" or "http".
+    pub kind: str
+    /// Where it is: a directory, a program, or an address.
+    pub address: str
+    /// Whether the agent may write to it.
+    pub writable: bool
+}
+
+/// One thing found.
+@derive(std.Json, Eq, Show)
+pub struct Hit {
+    /// The text.
+    pub text: str
+    /// Where it came from.
+    pub from: str
+}
+
+/// The answer a source gave.
+@derive(std.Json, Eq, Show)
+pub struct Answer {
+    /// What was found.
+    pub hits: Vec<Hit>
+    /// A note about the source, when something went wrong.
+    pub note: str
+}
+
+/// Find things in a source.
+///
+/// The question is the caller's words, and every kind of source gets
+/// them as they are: the markdown source matches them against the
+/// notes, the gbrain source asks the brain, and the http source posts
+/// them.
+pub fn query(source: Source, question: str, shell: str, work_dir: str) -> Answer needs { std.sys.Fs, std.sys.Process, http.Client } {
+    if source.kind == "markdown" {
+        return query_markdown(source, question)
+    }
+    if source.kind == "gbrain" {
+        return query_gbrain(source, question, shell, work_dir)
+    }
+    if source.kind == "http" {
+        return try { query_http(source, question)? } catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => {
+                return Answer { hits: Vec.new(), note: "${source.name}: the address was not a valid one" }
+            },
+        }
+    }
+    Answer { hits: Vec.new(), note: "${source.name}: the kind ${source.kind} is not one this agent knows" }
+}
+
+/// The notes in a directory that match a question.
+///
+/// The notes are markdown files, and they are matched by the words of
+/// the question: the more of the question's words a note has, the
+/// higher it scores. A note that has none of them is not an answer.
+fn query_markdown(source: Source, question: str) -> Answer needs { std.sys.Fs } {
+    let hits: Vec<Hit> = Vec.new()
+    let words = meaningful_words(question)
+    if words.len() == 0 {
+        return Answer { hits: hits, note: "${source.name}: the question had no words to match" }
+    }
+    let files = markdown_files(source.address, 0, 3000)
+    let scored: Vec<Scored> = Vec.new()
+    for path in files {
+        let here = path.clone()
+        // A note that cannot be read is skipped, not a failure of the
+        // whole search: one unreadable file in a vault is normal.
+        let text = match read_note(here) {
+            .Some(t) => t,
+            .None => continue,
+        }
+        if text.len() == 0 {
+            continue
+        }
+        let score = score_of(text, words)
+        if score == 0 {
+            continue
+        }
+        scored.push(Scored { score: score, path: here, title: title_and_snippet(text, words) })
+    }
+    // The best first, and not too many of them. The sort puts the
+    // strongest last, so the notes are read from the end.
+    std.Vec.sort_by_key(mut scored, |s: Scored| -> u64 { s.score })
+    let out: Vec<Hit> = Vec.new()
+    let i = scored.len()
+    while i > 0 && out.len() < 8 {
+        i -= 1
+        let row = match scored.get_view(i) {
+            .Some(r) => r,
+            .None => break,
+        }
+        out.push(Hit { text: row.title.clone(), from: row.path.clone() })
+    }
+    Answer { hits: out, note: "" }
+}
+
+/// A note, and how well it matched the question.
+@derive(Eq)
+struct Scored {
+    /// How many of the question's words it had.
+    score: u64
+    /// Where it is.
+    path: str
+    /// Its title.
+    title: str
+}
+
+/// Where the first of the question's words appears in a note.
+///
+/// Zero means it was not found, which is also where a match at the very
+/// start of a note lands - and a note that starts with the word is read
+/// from the start anyway.
+fn first_match(text: str, words: Vec<str>) -> u64 {
+    let lower = std.text.lower(text)
+    for word in words {
+        let hit = try { std.text.find(lower, word)? } catch { std.NotFound { .. } => continue }
+        return hit
+    }
+    0
+}
+
+/// A note's title and the text around the match.
+///
+/// The title alone is a name, not an answer: the agent asked what a
+/// note says and got a list of titles. So the note's own words around
+/// the first word that matched come with it.
+fn title_and_snippet(text: str, words: Vec<str>) -> str {
+    let title = first_line(text)
+    let at = first_match(text, words)
+    let start = if at > 120 { at - 120 } else { 0 }
+    let end = if at + 420 < text.len() { at + 420 } else { text.len() }
+    let piece = std.text.trim(text[start..end].clone())
+    let out = std.text.Builder.new()
+    out.push_str(title)
+    out.push_str("\n")
+    out.push_str(piece)
+    out.to_str()
+}
+
+/// A note's text, or nothing if it could not be read.
+fn read_note(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+/// The notes under a directory, to a depth and a count.
+fn markdown_files(dir: str, depth: u64, left: u64) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    if depth > 4 || left == 0 {
+        return out
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
+    for entry in entries {
+        if out.len() >= left {
+            break
+        }
+        let path = "${dir}/${entry.name}"
+        if entry.kind == std.sys.FileKind.Dir {
+            let inner = markdown_files(path, depth + 1, left - out.len())
+            for p in inner {
+                out.push(p.clone())
+            }
+            continue
+        }
+        if std.text.ends_with(entry.name, ".md") {
+            out.push(path)
+        }
+    }
+    out
+}
+
+/// How many of the question's words a note has.
+fn score_of(text: str, words: Vec<str>) -> u64 {
+    let lower = std.text.lower(text)
+    let score = 0u64
+    for word in words {
+        if std.text.count(lower, word) > 0 {
+            score += 1
+        }
+    }
+    score
+}
+
+/// The words of a question that are worth matching on.
+///
+/// The short ones are dropped: "the", "of" and "a" are in nearly every
+/// note, so they say nothing about which note is the answer.
+fn meaningful_words(question: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for word in std.text.split(std.text.lower(question), " ") {
+        let w = std.text.trim(word)
+        if w.len() < 4 {
+            continue
+        }
+        out.push(w)
+    }
+    out
+}
+
+/// The title of a note.
+///
+/// A note usually opens with YAML front matter between two fences, and
+/// the front matter is not the title. So the fences are stepped over,
+/// and the first line after them that says something is the title.
+fn first_line(text: str) -> str {
+    let lines = std.text.split(text, "\n")
+    let fences = 0u64
+    for line in lines {
+        let t = std.text.trim(line)
+        if t == "---" {
+            fences += 1
+            continue
+        }
+        if fences == 1 && t.len() > 0 {
+            // Still inside the front matter.
+            continue
+        }
+        if t.len() == 0 {
+            continue
+        }
+        if std.text.starts_with(t, "#") {
+            let without = std.text.trim(t[1..t.len()].clone())
+            return without
+        }
+        return t
+    }
+    ""
+}
+
+/// Ask a shared brain.
+///
+/// The brain is a program that answers questions about facts that were
+/// saved into it. It may be busy - a brain is single-writer, and the
+/// agent that owns it holds the lock - and then the answer says so
+/// rather than pretending to have found nothing.
+fn query_gbrain(source: Source, question: str, shell: str, work_dir: str) -> Answer needs { std.sys.Process, std.sys.Fs } {
+    let command = "${source.address} recall --query \"${question}\""
+    let text = run(shell, command, work_dir)
+    if text.contains("pglite_busy") {
+        return Answer { hits: Vec.new(), note: "${source.name}: the brain is open in another program, and a brain can only be opened once" }
+    }
+    let hits: Vec<Hit> = Vec.new()
+    for line in std.text.split(text, "\n") {
+        let t = std.text.trim(line)
+        if t.len() == 0 {
+            continue
+        }
+        hits.push(Hit { text: t, from: source.name.clone() })
+        if hits.len() >= 8 {
+            break
+        }
+    }
+    Answer { hits: hits, note: "" }
+}
+
+/// Ask an HTTP endpoint.
+///
+/// The contract is small on purpose: POST the question, get back the
+/// hits. {"query": "..."} in, {"hits": [{"text": "...", "from": "..."}]}
+/// out.
+fn query_http(source: Source, question: str) -> Answer needs { http.Client } fails { http.InvalidHeader } {
+    let body = std.bytes.of_str(std.json.encode(Question { query: question.clone() }))
+    let call = http.ClientRequest.post(source.address)
+        .with_header("content-type", "application/json")?
+        .with_bytes_body(body)
+        .with_timeout(http.ClientTimeout { total_ms: 30_000 })
+        .with_max_response_bytes(2 * 1024 * 1024)
+    let resp = try { http.Client.execute(call)?.filter_status_ok()? } catch { http.ClientError.Request { .. } => {
+        return Answer { hits: Vec.new(), note: "${source.name}: could not be reached" }
+    }, http.ClientError.Response { .. } => {
+        return Answer { hits: Vec.new(), note: "${source.name}: could not be reached" }
+    } }
+    let text = try { resp.text()? } catch { http.ClientError.Request { .. } => {
+        return Answer { hits: Vec.new(), note: "${source.name}: sent something unreadable" }
+    }, http.ClientError.Response { .. } => {
+        return Answer { hits: Vec.new(), note: "${source.name}: sent something unreadable" }
+    } }
+    let answer = try { std.json.decode<RemoteAnswer>(text)? } catch { std.json.Bad { .. } => {
+        return Answer { hits: Vec.new(), note: "${source.name}: sent something unreadable" }
+    } }
+    Answer { hits: answer.hits, note: "" }
+}
+
+/// What an HTTP source sends back.
+@derive(std.Json)
+struct RemoteAnswer {
+    hits: Vec<Hit>
+}
+
+/// What the agent sends an HTTP source.
+@derive(std.Json)
+struct Question {
+    query: str
+}
+
+/// Run a command and collect what it printed.
+///
+/// The command goes into a batch file and cmd.exe runs that, so that a
+/// command with quotes in it still starts, and so that Windows' own
+/// tools are the ones the command finds.
+fn run(shell: str, command: str, work_dir: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    // The file has to be named in full: cmd.exe looks for a batch file
+    // by its path, and a name with no directory in it is looked for
+    // somewhere else.
+    let temp = agent.exec.windows_path(std.path.join(work_dir, "seraph-agent-source.cmd"))
+    let path_line = "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n"
+    try { std.sys.Fs.write_atomic(temp, std.bytes.of_str("@echo off\r\n${path_line}${command}\r\n"))? } catch { std.sys.IoError { .. } => return "" }
+    let cmd = std.sys.Command.win_shell(shell, temp)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return "" }
+    let _ = std.sys.Fs.remove(temp) ?? ()
+    let text = std.text.Builder.new()
+    text.push_str(out.stdout)
+    text.push_str(out.stderr)
+    text.to_str()
+}

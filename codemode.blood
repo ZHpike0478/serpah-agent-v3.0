@@ -1,0 +1,658 @@
+namespace agent.codemode
+
+// Code Mode: the model writes code instead of making one tool call after
+// another.
+//
+// The idea is Cloudflare's: a model that has to call a tool, read the
+// result, call another tool and read that result pays for a round trip
+// through the model between every step. Code that loops, filters and joins
+// does all of that in one go, so the model pays for one turn instead of
+// ten.
+//
+// What the model gets is one tool, `codemode`, whose argument is a block
+// of JavaScript. Inside the sandbox every tool the agent has is a
+// function, so the code reads like the work it does:
+//
+//   const found = await codemode.search("invoice");
+//   const rows = [];
+//   for (const hit of found.results) {
+//     rows.push(await blood.read_file({ path: hit.path }));
+//   }
+//   return rows.join("\n---\n");
+//
+// The code runs in a separate Node process, hardened so that it cannot
+// read a file, reach the network or start a process. Everything the code
+// does that touches the machine goes back over the pipe to the agent,
+// which runs it through the ordinary tool path - so the approvals gate
+// applies to a call made from inside code exactly as it does to a call
+// made directly.
+//
+// The shape of this follows Cloudflare's runtime: an Executor that runs
+// code once and dispatches tool calls back, and a Runtime that keeps the
+// durable log of what the code did, so a run can be picked up again after
+// a person has answered. Here the Executor is the Node child and the
+// Runtime is the store in codemode_store.blood.
+
+/// The name of the tool the model calls.
+pub const TOOL: str = "codemode"
+
+/// The namespace the tools live in, inside the sandbox.
+pub const SPACE: str = "blood"
+
+/// How long the whole run may take.
+pub const TIMEOUT_NS: u64 = 600_000_000_000
+
+/// How long the sandbox may be silent before it is treated as stuck.
+pub const READ_TIMEOUT_NS: u64 = 60_000_000_000
+
+/// Where the sandbox script lives, relative to the agent's own directory.
+pub const SCRIPT: str = "assets/codemode-sandbox.mjs"
+
+// ------------------------------------------------------------- the wire
+
+/// A tool as the sandbox is told about it.
+@derive(std.Json, Eq, Show)
+pub struct Tool {
+    /// The name the code uses, without the namespace.
+    pub name: str
+    /// What the tool is for.
+    pub description: str
+    /// The shape of the call, for `codemode.describe`.
+    pub signature: str
+    /// The types of the arguments, for `codemode.describe`.
+    pub ts: str
+}
+
+/// A namespace of tools.
+@derive(std.Json, Eq, Show)
+pub struct Space {
+    pub name: str
+    pub tools: Vec<Tool>
+}
+
+/// The request that starts a run.
+@derive(std.Json, Eq, Show)
+struct ExecuteRequest {
+    jsonrpc: str
+    id: u64
+    method: str
+    params: ExecuteParams
+}
+
+@derive(std.Json, Eq, Show)
+struct ExecuteParams {
+    code: str
+    spaces: Vec<Space>
+}
+
+/// The answer to a tool call.
+@derive(std.Json, Eq, Show)
+struct ToolReply {
+    jsonrpc: str
+    id: u64
+    result: ToolReplyBody
+}
+
+@derive(std.Json, Eq, Show)
+struct ToolReplyBody {
+    ok: bool
+    text: str
+}
+
+/// The decision about a step.
+@derive(std.Json, Eq, Show)
+struct StepReply {
+    jsonrpc: str
+    id: u64
+    result: StepReplyBody
+}
+
+@derive(std.Json, Eq, Show)
+struct StepReplyBody {
+    action: str
+    value_text: str
+}
+
+/// The answer to a step being recorded.
+@derive(std.Json, Eq, Show)
+struct Ack {
+    jsonrpc: str
+    id: u64
+    result: AckBody
+}
+
+@derive(std.Json, Eq, Show)
+struct AckBody {
+    ok: bool
+}
+
+/// A message from the sandbox.
+@derive(std.Json, Eq, Show)
+struct Incoming {
+    id: Option<u64>
+    method: Option<str>
+    params: Option<IncomingParams>
+    result: Option<IncomingResult>
+    error: Option<IncomingError>
+}
+
+@derive(std.Json, Eq, Show)
+struct IncomingParams {
+    /// Which call this is, counting every call the code makes.
+    seq: Option<u64>
+    /// The tool the code wants to call, with its namespace.
+    tool: Option<str>
+    /// The arguments, as a JSON document.
+    arguments: Option<str>
+    /// The name of a step.
+    name: Option<str>
+    /// The value of a step, as a JSON document.
+    value: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+struct IncomingResult {
+    value: Option<str>
+    logs: Option<Vec<str>>
+}
+
+@derive(std.Json, Eq, Show)
+struct IncomingError {
+    message: Option<str>
+}
+
+/// What came of a tool call the code made.
+@derive(std.Json, Eq, Show)
+struct ReplyBody {
+    ok: bool
+    text: str
+}
+
+/// The arguments of a code-mode call, as the agent's own tool call.
+///
+/// The model sends only the code. The execution number is for the replay:
+/// when a person has answered, the same code runs again and the calls
+/// that were already made are served from the log instead of being made
+/// a second time.
+@derive(std.Json)
+struct CodeArgs {
+    code: Option<str>
+    execution: Option<u64>
+}
+
+// ------------------------------------------------------------ the model
+
+/// The tool specification the model is offered.
+///
+/// There is only ever one: the whole point is that the model is given a
+/// single tool and the tools live inside the code instead.
+pub fn spec() -> agent.model.ToolSpec fails { std.json.Bad } {
+    agent.model.spec(
+        TOOL.clone(),
+        description(),
+        "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"JavaScript: an async arrow function that returns the result. The tools are globals inside it - blood.read_file({ path }), blood.run_command({ command }) and so on. Call codemode.search(\\\"words\\\") to find a tool you do not know the name of, and codemode.describe(\\\"blood.read_file\\\") for its exact signature. Return the result as a string.\"}},\"required\":[\"code\"]}",
+    )?
+}
+
+/// The description the model reads before it writes any code.
+///
+/// The names of the tools are in here, because a model that has to guess
+/// the name of a function will guess wrong. What is NOT in here is every
+/// tool's argument schema: those come back from `codemode.describe`, into
+/// the running code, rather than into the context window where they would
+/// be paid for on every single request.
+pub fn description() -> str {
+    let out = std.text.Builder.new()
+    out.push_str("Execute code to achieve a goal.\n\n")
+    out.push_str("The tools you have are functions inside the code. Each one takes an object and gives back a string:\n")
+    out.push_str("  const text = await blood.read_file({ path: \"C:/notes.txt\" });\n")
+    out.push_str("  const out = await blood.run_command({ command: \"dir\" });\n\n")
+    out.push_str("If you do not know the name of a tool, call codemode.search(\"words\") - the results come back into the running code - and then codemode.describe(\"blood.read_file\") for the exact shape of its arguments.\n\n")
+    out.push_str("Write an async arrow function in JavaScript that returns the result.\n")
+    out.push_str("Do NOT use TypeScript syntax - no type annotations, interfaces, or generics.\n")
+    out.push_str("Do NOT define named functions then call them - just write the arrow function body directly.\n")
+    out.push_str("Do NOT use console.log for the answer; return it.\n\n")
+    out.push_str("A run that needs a person to answer something pauses and carries on by itself once they do, so write the code as if the call returns normally.\n\n")
+    out.push_str("Example: async () => { const r = await blood.run_command({ command: \"dir\" }); return r; }")
+    out.finish()
+}
+
+// ------------------------------------------------------------ the manifest
+
+/// The tools the sandbox is told about, in the namespace they live in.
+///
+/// The namespace is what stops one tool's name from colliding with
+/// another's: `blood.read_file` is the agent's read_file, and nothing
+/// else can be called that.
+pub fn manifest(sets: Vec<agent.toolsets.Toolset>) -> Vec<Space> {
+    let out: Vec<Space> = Vec.new()
+    let items: Vec<Tool> = Vec.new()
+    let names = agent.toolsets.inner_tools(sets)
+    let catalogue = try { agent.tools.catalogue()? } catch { std.json.Bad { .. } => return out }
+    for t in catalogue {
+        if !names.contains(t.name.clone()) {
+            continue
+        }
+        items.push(Tool {
+            name: t.name.clone(),
+            description: t.description.clone(),
+            signature: signature_of(t.clone()),
+            ts: types_of(t.clone()),
+        })
+    }
+    out.push(Space { name: SPACE.clone(), tools: items })
+    out
+}
+
+/// The one-line shape of a tool, the way a person would say it.
+fn signature_of(tool: agent.tools.Tool) -> str {
+    let names = properties_of(tool.clone())
+    let out = std.text.Builder.new()
+    out.push_str(SPACE)
+    out.push_str(".")
+    out.push_str(tool.name.clone())
+    out.push_str("({ ")
+    let first = true
+    for p in names {
+        if !first {
+            out.push_str(", ")
+        }
+        first = false
+        out.push_str(p)
+    }
+    out.push_str(" }): Promise<string>")
+    out.finish()
+}
+
+/// The TypeScript types of a tool's arguments.
+///
+/// These come back from `codemode.describe`, into the running code, so the
+/// model pulls exactly the type information it needs and only when it
+/// needs it.
+fn types_of(tool: agent.tools.Tool) -> str {
+    let props = properties_of(tool.clone())
+    let out = std.text.Builder.new()
+    out.push_str("type ")
+    out.push_str(pascal_of(tool.name.clone()))
+    out.push_str("Input = {\n")
+    for p in props {
+        out.push_str("  ")
+        out.push_str(p)
+        out.push_str(";\n")
+    }
+    out.push_str("};")
+    out.finish()
+}
+
+/// The argument names of a tool, with their types.
+///
+/// A property the schema does not require is marked optional, so the
+/// model knows it may leave it out.
+fn properties_of(tool: agent.tools.Tool) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let schema = tool.spec.function.parameters
+    let required = required_names(tool.clone())
+    let props = try { schema.get("properties")? } catch { std.NotFound { .. } => return out }
+    match props {
+        .Object { keys, values } => {
+            let count = keys.len()
+            let i = 0u64
+            while i < count {
+                let key = std.buf.get(keys, i).clone()
+                let value = std.buf.get(values, i).clone()
+                i += 1
+                let kind = try { value.get("type")?.as_str() ?? "string" } catch { std.NotFound { .. } => "string" }
+                let mark = if required.contains(key.clone()) { "" } else { "?" }
+                out.push("${key}${mark}: ${kind}")
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+/// The properties a schema says are required.
+fn required_names(tool: agent.tools.Tool) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let schema = tool.spec.function.parameters
+    let list = try { schema.get("required")? } catch { std.NotFound { .. } => return out }
+    match list {
+        .List { items } => {
+            let count = items.len()
+            let i = 0u64
+            while i < count {
+                let item = std.buf.get(items, i).clone()
+                i += 1
+                match item {
+                    .Str { value } => out.push(value),
+                    _ => (),
+                }
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+/// A tool's name in the shape a type wants.
+///
+/// "read_file" becomes "ReadFile": the parts split on the underscore, and
+/// each one starts with a capital.
+fn pascal_of(name: str) -> str {
+    let out = std.text.Builder.new()
+    for part in std.text.split(name, "_") {
+        if part.len == 0u64 {
+            continue
+        }
+        out.push_str(std.text.upper(part[0..1]))
+        if part.len > 1u64 {
+            out.push_str(part[1..part.len])
+        }
+    }
+    out.finish()
+}
+
+// -------------------------------------------------------------- the run
+
+/// What came of the sandbox's answer to one message.
+struct Answer {
+    /// What to do.
+    reply: Reply
+    /// How many calls the code has made, for the next one.
+    seq: u64
+}
+
+/// What to do with the sandbox's message.
+enum Reply {
+    /// Write this back to the sandbox and carry on.
+    Send { text: str }
+    /// The run is over; this is what the model is told.
+    Finish { outcome: agent.exec.Outcome }
+    /// The run stopped for a person. The sandbox is abandoned and the
+    /// code is run again when the answer comes.
+    Pause { pause: agent.exec.Pause }
+}
+
+/// Run the code the model wrote.
+///
+/// A fresh run gets a number of its own and is written down. A run that
+/// is being picked up again after a person answered is given the number it
+/// had before, and the calls that were already made are served from the
+/// log instead of being made a second time.
+pub fn execute(arguments: str, ctx: agent.exec.Context) -> agent.exec.Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let decoded = try { std.json.decode<CodeArgs>(arguments)? } catch { std.json.Bad { .. } => {
+        return agent.exec.Outcome { text: "codemode: the arguments were not valid JSON", ok: false }
+    } }
+    let args = decoded
+    let code = match args.code {
+        .Some(c) => c,
+        .None => {
+            return agent.exec.Outcome { text: "codemode: the code argument is required", ok: false }
+        }
+    }
+    let db = ctx.cfg.approval_db.clone()
+    let made = try { agent.codemode.store.new_execution(db, ctx.cfg.session_id.clone(), code.clone(), ctx.now.clone())? } catch { e => {
+        return agent.exec.Outcome { text: "codemode: the run could not be written down", ok: false }
+    } }
+    let execution = made
+    drive(execution, code, 0u64, true, ctx.cfg.clone(), ctx.now.clone())
+}
+
+/// Pick a paused run up again, now that a person has answered.
+pub fn resume(execution: u64, approved: bool, cfg: agent.runner.Config, now: str) -> agent.exec.Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let db = cfg.approval_db.clone()
+    let found = try { agent.codemode.store.execution(db.clone(), execution)? } catch { e => {
+        return agent.exec.Outcome { text: "codemode: the run could not be read back", ok: false }
+    } }
+    let record = match found {
+        .Some(r) => r,
+        .None => {
+            return agent.exec.Outcome { text: "codemode: that run is not on this machine", ok: false }
+        }
+    }
+    if !approved {
+        let _ = try { agent.codemode.store.finish(db, execution, "rejected")? } catch { e => 0u64 }
+        return agent.exec.Outcome { text: "not approved by the user", ok: false }
+    }
+    drive(execution, record.code.clone(), record.pending_seq, false, cfg, now)
+}
+
+/// Run the code in the sandbox and answer what it asks for.
+///
+/// `pending_seq` is the call that was waiting for a person. On a replay
+/// the calls before it come from the log, the one at it runs for real, and
+/// the ones after it are handled as they come.
+fn drive(execution: u64, code: str, pending_seq: u64, fresh: bool, cfg: agent.runner.Config, now: str) -> agent.exec.Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let db = cfg.approval_db.clone()
+    let sets = agent.toolsets.apply(agent.toolsets.catalogue(), cfg.toolsets.clone())
+    let request = std.json.encode(ExecuteRequest {
+        jsonrpc: "2.0".clone(),
+        id: 1u64,
+        method: "codemode/execute".clone(),
+        params: ExecuteParams { code: code.clone(), spaces: manifest(sets) },
+    })
+
+    let cmd = std.sys.command("node")
+    // The permission model has to come BEFORE the script, or Node reads it
+    // as an argument to the script and the sandbox is not locked down at
+    // all. The script itself is still allowed to be read: the entry point
+    // is always readable.
+    std.sys.arg(mut cmd, "--permission")
+    std.sys.arg(mut cmd, SCRIPT)
+    std.sys.timeout(mut cmd, TIMEOUT_NS)
+    let spawned = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => {
+        return agent.exec.Outcome { text: "codemode: the sandbox could not be started. Is node on the PATH?", ok: false }
+    } }
+    let child = spawned
+
+    let buf = std.bytes.Bytes.new()
+    let sent = try { child.write_all(std.bytes.of_str("${request}\n"))?; 1u64 } catch { std.sys.IoError { .. } => 0u64 }
+    if sent == 0u64 {
+        child.abort()
+        return agent.exec.Outcome { text: "codemode: the sandbox did not take the code", ok: false }
+    }
+
+    let outcome = agent.exec.Outcome { text: "codemode: the run ended without an answer", ok: false }
+    let seq = 0u64
+    let done = false
+    while !done {
+        let read = try { child.read_within(mut buf, READ_TIMEOUT_NS)? } catch { std.sys.IoError { .. } => 0u64 }
+        if read == 0u64 {
+            break
+        }
+        // Take every whole line out of the buffer.
+        let taken = 0u64
+        while true {
+            let at = taken
+            let found = false
+            while at < buf.len() {
+                if buf.byte(at) == 10u8 {
+                    found = true
+                    break
+                }
+                at += 1
+            }
+            if !found {
+                break
+            }
+            let piece = buf.view_of()[taken..at]
+            let text = std.bytes.to_str(piece) ?? ""
+            taken = at + 1
+            let answer = handle(text, execution, pending_seq, fresh, db.clone(), cfg.clone(), now.clone(), seq)
+            seq = answer.seq
+            match answer.reply {
+                .Send { text: reply } => {
+                    let _ = try { child.write_all(std.bytes.of_str("${reply}\n"))?; 0u64 } catch { std.sys.IoError { .. } => 0u64 }
+                },
+                .Finish { outcome: o } => {
+                    outcome = o
+                    done = true
+                    break
+                },
+                .Pause { pause: p } => {
+                    // The run stops here. The sandbox is abandoned and the
+                    // code runs again when the person has answered.
+                    outcome = agent.exec.Outcome {
+                        text: "the code is waiting for a person to answer before it can carry on",
+                        ok: false,
+                        paused: .Some(p),
+                    }
+                    done = true
+                    break
+                },
+            }
+        }
+        buf.consume(taken)
+    }
+
+    child.close_stdin()
+    let _ = try { child.close()?; 0u64 } catch { std.sys.IoError { .. } => 0u64 }
+    outcome
+}
+
+/// What came of the sandbox's answer to one message.
+fn handle(text: str, execution: u64, pending_seq: u64, fresh: bool, db: str, cfg: agent.runner.Config, now: str, seq: u64) -> Answer needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let decoded = try { std.json.decode<Incoming>(text)? } catch { std.json.Bad { .. } => {
+        return Answer { reply: .Send { text: "".clone() }, seq: seq }
+    } }
+    let message = decoded
+    let method = message.method.clone()
+    let id = message.id ?? 0u64
+
+    if is(method.clone(), "tool/call") {
+        let params = message.params.clone() ?? IncomingParams { seq: .None, tool: .None, arguments: .None, name: .None, value: .None }
+        let call = params.seq ?? seq
+        let full = params.tool.clone() ?? ""
+        let name = strip_space(full)
+        let arguments = params.arguments.clone() ?? "{}"
+        let answer = call_tool(call, name.clone(), arguments.clone(), execution, pending_seq, fresh, db.clone(), cfg.clone(), now.clone())
+        match answer {
+            .Stop { pause: p } => {
+                return Answer { reply: .Pause { pause: p }, seq: call }
+            },
+            .Answer { body: body } => {
+                let reply = std.json.encode(ToolReply {
+                    jsonrpc: "2.0".clone(),
+                    id: id,
+                    result: ToolReplyBody { ok: body.ok, text: body.text },
+                })
+                return Answer { reply: .Send { text: reply }, seq: call }
+            },
+        }
+    }
+
+    if is(method.clone(), "codemode/step") {
+        let params = message.params.clone() ?? IncomingParams { seq: .None, tool: .None, arguments: .None, name: .None, value: .None }
+        let name = params.name.clone() ?? ""
+        let recorded = try { agent.codemode.store.step_at(db.clone(), execution, name.clone())? } catch { e => .None }
+        let body = match recorded {
+            .Some(v) => StepReplyBody { action: "replay".clone(), value_text: v },
+            .None => StepReplyBody { action: "run".clone(), value_text: "".clone() },
+        }
+        let reply = std.json.encode(StepReply { jsonrpc: "2.0".clone(), id: id, result: body })
+        return Answer { reply: .Send { text: reply }, seq: seq }
+    }
+
+    if is(method.clone(), "codemode/stepRecord") {
+        let params = message.params.clone() ?? IncomingParams { seq: .None, tool: .None, arguments: .None, name: .None, value: .None }
+        let name = params.name.clone() ?? ""
+        let value = params.value.clone() ?? "null"
+        let _ = try { agent.codemode.store.record_step(db.clone(), execution, name.clone(), value.clone())? } catch { e => 0u64 }
+        let reply = std.json.encode(Ack { jsonrpc: "2.0".clone(), id: id, result: AckBody { ok: true } })
+        return Answer { reply: .Send { text: reply }, seq: seq }
+    }
+
+    // No method: this is the sandbox's answer to the run.
+    match message.error {
+        .Some(e) => {
+            let text = e.message.clone() ?? "the code failed"
+            let _ = try { agent.codemode.store.finish(db, execution, "failed")? } catch { e2 => 0u64 }
+            return Answer { reply: .Finish { outcome: agent.exec.Outcome { text: "the code failed: ${text}", ok: false } }, seq: seq }
+        },
+        .None => (),
+    }
+    let result = message.result.clone() ?? IncomingResult { value: .None, logs: .None }
+    let value = result.value.clone() ?? ""
+    let logs = result.logs.clone() ?? Vec.new()
+    let _ = try { agent.codemode.store.finish(db, execution, "completed")? } catch { e => 0u64 }
+    let out = std.text.Builder.new()
+    for line in logs {
+        out.push_str(line)
+        out.push_str("\n")
+    }
+    out.push_str(value)
+    Answer { reply: .Finish { outcome: agent.exec.Outcome { text: out.finish(), ok: true } }, seq: seq }
+}
+
+/// Whether a method is the one being looked for.
+fn is(method: Option<str>, name: str) -> bool {
+    match method {
+        .Some(m) => m == name,
+        .None => false,
+    }
+}
+
+/// The tool's own name, without the namespace it lives in.
+fn strip_space(full: str) -> str {
+    let at = std.text.find(full, ".") ?? full.len()
+    if at + 1u64 >= full.len() {
+        return full.clone()
+    }
+    full[at + 1u64..full.len()]
+}
+
+/// What came of a tool the code asked for.
+enum Called {
+    /// The tool ran; this is what it said.
+    Answer { body: ReplyBody }
+    /// The tool needs a person, and the run stops here.
+    Stop { pause: agent.exec.Pause }
+}
+
+/// Run one tool the code asked for, and write down what came of it.
+fn call_tool(seq: u64, name: str, arguments: str, execution: u64, pending_seq: u64, fresh: bool, db: str, cfg: agent.runner.Config, now: str) -> Called needs { std.sys.Fs, std.sys.Process, http.Client } {
+    // A call that was already made comes from the log: making it again
+    // would do the work twice.
+    if !fresh && seq < pending_seq {
+        let logged = try { agent.codemode.store.call_at(db.clone(), execution, seq)? } catch { e => .None }
+        match logged {
+            .Some(c) => {
+                if c.tool != name || c.arguments != arguments {
+                    return .Answer { body: ReplyBody { ok: false, text: "the code did not do the same thing when it ran again, so the run was stopped" } }
+                }
+                let read = try { std.json.decode<ReplyBody>(c.result.clone())? } catch { std.json.Bad { .. } => {
+                    return .Answer { body: ReplyBody { ok: false, text: "the log of this run could not be read" } }
+                } }
+                return .Answer { body: read }
+            },
+            .None => {
+                return .Answer { body: ReplyBody { ok: false, text: "the run did not replay the same way, so it was stopped" } }
+            },
+        }
+    }
+
+    // The call a person has just approved runs for real, without asking
+    // again.
+    let approved = !fresh && seq == pending_seq
+    if !approved {
+        let decision = agent.approvals.decide(cfg.approvals_mode.clone(), name.clone(), arguments.clone())
+        if decision.action == "deny" {
+            let text = "blocked: ${decision.reason}. This is never allowed."
+            let _ = try { agent.codemode.store.record_call(db.clone(), execution, agent.codemode.store.Call { seq: seq, tool: name.clone(), arguments: arguments.clone(), result: std.json.encode(ReplyBody { ok: false, text: text.clone() }), state: "applied".clone() })? } catch { e => 0u64 }
+            return .Answer { body: ReplyBody { ok: false, text: text } }
+        }
+        if decision.action == "ask" {
+            // The run pauses here. What was asked, and why, is written
+            // down with it, so the person can see what they are deciding.
+            let _ = try { agent.codemode.store.record_call(db.clone(), execution, agent.codemode.store.Call { seq: seq, tool: name.clone(), arguments: arguments.clone(), result: "".clone(), state: "pending".clone() })? } catch { e => 0u64 }
+            let _ = try { agent.codemode.store.pause(db.clone(), execution, seq)? } catch { e => 0u64 }
+            return .Stop { pause: agent.exec.Pause { execution: execution, seq: seq, tool: name.clone(), arguments: arguments.clone(), reason: decision.reason.clone() } }
+        }
+    }
+
+    let inner = agent.exec.Context { cfg: cfg.clone(), now: now.clone() }
+    let outcome = agent.exec.run(name.clone(), arguments.clone(), inner)
+    let body = ReplyBody { ok: outcome.ok, text: outcome.text.clone() }
+    let _ = try { agent.codemode.store.record_call(db.clone(), execution, agent.codemode.store.Call { seq: seq, tool: name.clone(), arguments: arguments.clone(), result: std.json.encode(body.clone()), state: "applied".clone() })? } catch { e => 0u64 }
+    .Answer { body: body }
+}

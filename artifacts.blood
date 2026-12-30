@@ -1,0 +1,166 @@
+namespace agent.artifacts
+
+/// Something the agent produced.
+@derive(std.Json, Eq, Show)
+pub struct Artifact {
+    pub id: str
+    /// "file", "image" or "link".
+    pub kind: str
+    pub title: str
+    /// Where it lives, for a file.
+    pub value: str
+    /// The conversation it came from.
+    pub session_id: str
+    pub created_at: str
+    /// How many times it has been written since.
+    pub versions: u64
+}
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    value TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    versions INTEGER NOT NULL
+)"
+
+/// Create the table if it is not there yet.
+pub fn init(path: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT COUNT(*) FROM artifacts")?
+    rows.len()
+}
+
+/// What an artifact is.
+pub struct NewArtifact {
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub value: str
+    pub session_id: str
+    pub now: str
+}
+
+/// Record an artifact.
+///
+/// An artifact is identified by its id, so writing the same one again is a
+/// new version of the same thing rather than a second thing. That is what
+/// makes the library readable: one entry per file, not one per write.
+pub fn record(path: str, spec: NewArtifact) -> Artifact needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let id = spec.id.clone()
+    let kind = spec.kind.clone()
+    let title = spec.title.clone()
+    let value = spec.value.clone()
+    let session_id = spec.session_id.clone()
+    let now = spec.now.clone()
+    let existing = db.query_params(
+        "SELECT id, kind, title, value, session_id, created_at, versions FROM artifacts WHERE id = ?",
+        [bsqlite.OwnedVal.text(id)],
+    )?
+    if existing.len() > 0 {
+        let versions = int_at(existing, 0, 6) + 1
+        db.exec_params(
+            "UPDATE artifacts SET title = ?, value = ?, versions = ? WHERE id = ?",
+            [
+                bsqlite.OwnedVal.text(title),
+                bsqlite.OwnedVal.text(value),
+                bsqlite.OwnedVal.Int(versions.to_i64()),
+                bsqlite.OwnedVal.text(id),
+            ],
+        )?
+        return Artifact {
+            id: id,
+            kind: kind,
+            title: title,
+            value: value,
+            session_id: session_id,
+            created_at: text_at(existing, 0, 5),
+            versions: versions,
+        }
+    }
+    db.exec_params(
+        "INSERT INTO artifacts (id, kind, title, value, session_id, created_at, versions) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(kind),
+            bsqlite.OwnedVal.text(title),
+            bsqlite.OwnedVal.text(value),
+            bsqlite.OwnedVal.text(session_id),
+            bsqlite.OwnedVal.text(now),
+            bsqlite.OwnedVal.Int(1),
+        ],
+    )?
+    Artifact {
+        id: id,
+        kind: kind,
+        title: title,
+        value: value,
+        session_id: session_id,
+        created_at: now,
+        versions: 1,
+    }
+}
+
+/// Every artifact, newest first.
+pub fn list(path: str) -> Vec<Artifact> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer { bsqlite.Database.close(move db) }
+    db.exec(SCHEMA)?
+    let rows = db.query("SELECT id, kind, title, value, session_id, created_at, versions FROM artifacts ORDER BY created_at DESC")?
+    let out: Vec<Artifact> = Vec.new()
+    for r in 0..rows.len() {
+        out.push(Artifact {
+            id: text_at(rows, r, 0),
+            kind: text_at(rows, r, 1),
+            title: text_at(rows, r, 2),
+            value: text_at(rows, r, 3),
+            session_id: text_at(rows, r, 4),
+            created_at: text_at(rows, r, 5),
+            versions: int_at(rows, r, 6),
+        })
+    }
+    out
+}
+
+/// The artifacts of one conversation.
+pub fn for_session(path: str, session_id: str) -> Vec<Artifact> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let all = list(path)?
+    let out: Vec<Artifact> = Vec.new()
+    for a in all {
+        if a.session_id == session_id {
+            out.push(a.clone())
+        }
+    }
+    out
+}
+
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_str(v) {
+                .Some(s) => s,
+                .None => "",
+            }
+        },
+        .None => "",
+    }
+}
+
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    match rows.cell(row, col) {
+        .Some(v) => {
+            match bsqlite.OwnedVal.as_i64(v) {
+                .Some(x) => x.to_u64(),
+                .None => 0,
+            }
+        },
+        .None => 0,
+    }
+}

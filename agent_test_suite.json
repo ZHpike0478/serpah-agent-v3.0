@@ -1,0 +1,22 @@
+{
+  "name": "agent-test-suite",
+  "scenarios": [
+    {
+      "id": "echo-token",
+      "prompt": "Reply with exactly this token and nothing else: HARNESS_OK",
+      "criteria": [
+        { "kind": "contains", "value": "HARNESS_OK" },
+        { "kind": "not_contains", "value": "I cannot" }
+      ]
+    },
+    {
+      "id": "count-vowels",
+      "prompt": "How many vowels are in the word 'blood'? Reply with the number only.",
+      "criteria": [
+        { "kind": "regex", "value": "[0-9]+" },
+        { "kind": "contains", "value": "2" }
+      ],
+      "note": "the count is in the value here"
+    }
+  ]
+}

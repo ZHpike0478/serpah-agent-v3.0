@@ -1,0 +1,594 @@
+namespace agent.exec
+
+/// A tool run that stopped to ask a person.
+///
+/// The run is not finished: it is waiting for an answer, and it picks up
+/// where it left off once the answer comes.
+pub struct Pause {
+    /// The run that is waiting, so it can be picked up again.
+    pub execution: u64
+    /// Which call in the run is waiting.
+    pub seq: u64
+    /// The tool the code wanted to call.
+    pub tool: str
+    /// What it wanted to call it with.
+    pub arguments: str
+    /// Why it needs a person.
+    pub reason: str
+}
+
+/// What a tool run produced.
+pub struct Outcome {
+    /// The text handed back to the model.
+    pub text: str
+    /// False when the tool could not do its job. The model is told either
+    /// way, because a tool that hides its failure teaches the model to
+    /// believe it.
+    pub ok: bool
+    /// Set when the run stopped for a person rather than finishing.
+    ///
+    /// The default is no pause, so every tool that does not need one
+    /// leaves it alone.
+    pub paused: Option<Pause> = .None
+}
+
+/// The arguments of a tool call, as the model sent them.
+@derive(std.Json)
+struct Args {
+    path: Option<str>
+    content: Option<str>
+    command: Option<str>
+    query: Option<str>
+    text: Option<str>
+    /// The thing a fact is ABOUT.
+    about: Option<str>
+    /// The topic a fact belongs to.
+    context: Option<str>
+    /// What sort of thing a fact is.
+    kind: Option<str>
+    /// The id of the fact this one replaces.
+    replaces: Option<u64>
+    /// The name of a skill.
+    name: Option<str>
+    /// What a skill is for.
+    description: Option<str>
+    /// The instructions of a skill.
+    body: Option<str>
+    /// The role a sub-agent is given.
+    role: Option<str>
+    /// The task a sub-agent is given.
+    task: Option<str>
+    /// The name of a skill.
+    skill: Option<str>
+    /// The name of a memory source.
+    source: Option<str>
+    /// What to ask a memory source.
+    question: Option<str>
+}
+
+/// Parse a tool call's arguments.
+///
+/// A malformed argument document is not a crash: the model is told which
+/// argument was missing, and it can try again.
+pub fn parse_args(arguments: str) -> Option<Args> {
+    try { .Some(std.json.decode<Args>(arguments)?) } catch { std.json.Bad { .. } => return .None }
+}
+
+/// The context a tool runs in.
+pub struct Context {
+    /// The agent that is running.
+    ///
+    /// A tool acts on the agent's behalf, so a tool that needs to know how
+    /// the agent is set up - to run a sub-agent on its model, or to write a
+    /// skill into its skills directory - has the whole configuration here.
+    pub cfg: agent.runner.Config
+    /// The time the run started, for a fact the agent stores.
+    pub now: str
+}
+
+/// Run one tool call and return what the model should see.
+pub fn run(name: str, arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
+    if name == "codemode" {
+        return agent.codemode.execute(arguments, ctx)
+    }
+    if name == "read_file" {
+        return read_file(arguments)
+    }
+    if name == "write_file" {
+        return write_file(arguments, ctx)
+    }
+    if name == "list_dir" {
+        return list_dir(arguments)
+    }
+    if name == "run_command" {
+        return run_command(arguments, ctx)
+    }
+    if name == "remember" {
+        return remember(arguments, ctx)
+    }
+    if name == "recall" {
+        return recall(arguments, ctx.cfg.mem_path)
+    }
+    if name == "write_skill" {
+        return write_skill(arguments, ctx)
+    }
+    if name == "spawn_agent" {
+        return spawn_agent(arguments, ctx)
+    }
+    if name == "recall_from" {
+        return recall_from(arguments, ctx)
+    }
+    if name == "list_skills" {
+        return list_skills(ctx)
+    }
+    if name == "read_skill" {
+        return read_skill(arguments, ctx)
+    }
+    Outcome { text: "unknown tool: ${name}", ok: false }
+}
+
+fn read_file(arguments: str) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "read_file: the arguments were not valid JSON", ok: false },
+    }
+    let path = match args.path {
+        .Some(p) => p,
+        .None => return Outcome { text: "read_file: the path argument is required", ok: false },
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return Outcome { text: "read_file could not read ${path}", ok: false },
+        std.Malformed { .. } => return Outcome { text: "read_file could not read ${path}", ok: false },
+    }
+    Outcome { text: text, ok: true }
+}
+
+/// Write a skill and switch it on.
+///
+/// A skill is instructions. The agent writes one when it finds itself
+/// doing the same thing over and over, and the skill is in force from the
+/// next turn - so the instructions it just wrote are the instructions it
+/// gets.
+fn write_skill(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "write_skill: the arguments were not valid JSON", ok: false },
+    }
+    let name = match args.name {
+        .Some(n) => n,
+        .None => return Outcome { text: "write_skill: the name argument is required", ok: false },
+    }
+    let description = match args.description {
+        .Some(d) => d,
+        .None => return Outcome { text: "write_skill: the description argument is required", ok: false },
+    }
+    let body = match args.body {
+        .Some(b) => b,
+        .None => return Outcome { text: "write_skill: the body argument is required", ok: false },
+    }
+    if ctx.cfg.skill_roots.len() == 0 {
+        return Outcome { text: "write_skill: this agent has no skills directory, so there is nowhere to put a skill", ok: false }
+    }
+    if agent.skills.safe_name(name).len() == 0 {
+        return Outcome { text: "write_skill: the name ${name} is not usable as a skill name", ok: false }
+    }
+    let skill = agent.skills.NewSkill {
+        name: name.clone(),
+        description: description.clone(),
+        body: body.clone(),
+    }
+    let path = match agent.skills.write(ctx.cfg.skill_roots[0].dir.clone(), skill) {
+        .Some(p) => p,
+        .None => return Outcome { text: "write_skill could not write the skill ${name}", ok: false },
+    }
+    // Switch it on, so it is in force from the next turn. A skill that
+    // nobody turns on is a note in a file.
+    let _ = try { agent.config.enable_skill(ctx.cfg.config_db, name)? } catch { e => 0u64 }
+    Outcome {
+        text: "wrote the skill ${name} to ${path}. It is in force from the next turn.",
+        ok: true,
+    }
+}
+
+/// Run a task on a sub-agent and bring back its answer.
+///
+/// The sub-agent is the same agent with its own instructions, its own name
+/// and fewer tools. It cannot run commands and it cannot create further
+/// agents, so delegating a task cannot be a way around the approvals gate.
+fn spawn_agent(arguments: str, ctx: Context) -> Outcome needs { http.Client, std.sys.Fs, std.sys.Process } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "spawn_agent: the arguments were not valid JSON", ok: false },
+    }
+    let role = match args.role {
+        .Some(r) => r,
+        .None => return Outcome { text: "spawn_agent: the role argument is required", ok: false },
+    }
+    let task = match args.task {
+        .Some(t) => t,
+        .None => return Outcome { text: "spawn_agent: the task argument is required", ok: false },
+    }
+    if std.text.trim(task).len() == 0 {
+        return Outcome { text: "spawn_agent: the task argument is empty", ok: false }
+    }
+    let cfg = agent.agents.sub_agent_config(ctx.cfg, role.clone(), task.clone())
+    let turn = try { agent.runner.run(cfg, task, ctx.now, Vec.new())? } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => return Outcome { text: "spawn_agent could not reach the model", ok: false },
+        std.json.Bad { .. } => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
+        std.NotFound { .. } => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
+        e => return Outcome { text: "spawn_agent could not run the sub-agent", ok: false },
+    }
+    Outcome { text: turn.text, ok: true }
+}
+
+/// Ask another memory source a question.
+///
+/// The agent has memories of its own, and it can be connected to other
+/// places that hold memories: a directory of notes, a shared brain, an
+/// endpoint that answers questions. This asks one of them.
+fn recall_from(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs, std.sys.Process, http.Client } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "recall_from: the arguments were not valid JSON", ok: false },
+    }
+    let wanted = match args.source {
+        .Some(s) => s,
+        .None => return Outcome { text: "recall_from: the source argument is required", ok: false },
+    }
+    let question = match args.question {
+        .Some(q) => q,
+        .None => return Outcome { text: "recall_from: the question argument is required", ok: false },
+    }
+    let names: Vec<str> = Vec.new()
+    for source in ctx.cfg.sources.clone() {
+        names.push(source.name.clone())
+    }
+    for source in ctx.cfg.sources.clone() {
+        if source.name != wanted {
+            continue
+        }
+        let answer = agent.sources.query(source, question, ctx.cfg.shell.clone(), std.path.parent(ctx.cfg.mem_path) ?? ".")
+        if answer.note.len() > 0 {
+            return Outcome { text: answer.note, ok: false }
+        }
+        if answer.hits.len() == 0 {
+            return Outcome { text: "nothing in ${wanted} matched that", ok: true }
+        }
+        let out = std.text.Builder.new()
+        for hit in answer.hits {
+            out.push_str(hit.text)
+            out.push_str("\n")
+        }
+        return Outcome { text: out.to_str(), ok: true }
+    }
+    Outcome { text: "recall_from: there is no memory source called ${wanted}. The ones there are: ${names}", ok: false }
+}
+
+/// List the skills the agent can use.
+///
+/// The skills come from every agent on this machine: its own library,
+/// Claude's, OpenClaw's, and the shared one. They are all the same
+/// shape, so one reader serves them all.
+fn list_skills(ctx: Context) -> Outcome needs { std.sys.Fs } {
+    let lines: Vec<str> = Vec.new()
+    for found in agent.skills.all(ctx.cfg.skill_roots) {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
+            .Some(sk) => sk,
+            .None => continue,
+        }
+        if skill.name.len() == 0 {
+            continue
+        }
+        lines.push("${skill.name}  [${found.root}]  ${skill.description}")
+    }
+    if lines.len() == 0 {
+        return Outcome { text: "there are no skills to list", ok: true }
+    }
+    let out = std.text.Builder.new()
+    for line in lines {
+        out.push_str(line)
+        out.push_str("\n")
+    }
+    Outcome { text: out.to_str(), ok: true }
+}
+
+/// Read one skill: its instructions, and the files that sit beside it.
+///
+/// A skill from another agent may have references and scripts beside it,
+/// and the agent can read those with read_file. They are listed here so
+/// it knows they are there.
+fn read_skill(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "read_skill: the arguments were not valid JSON", ok: false },
+    }
+    let wanted = match args.skill {
+        .Some(s) => s,
+        .None => return Outcome { text: "read_skill: the skill argument is required", ok: false },
+    }
+    for found in agent.skills.all(ctx.cfg.skill_roots) {
+        let skill = match try { agent.skills.read(found.path)? } catch { std.NotFound { .. } => continue } {
+            .Some(sk) => sk,
+            .None => continue,
+        }
+        if skill.name != wanted {
+            continue
+        }
+        let out = std.text.Builder.new()
+        out.push_str("# ${skill.name}  (from ${found.root})\n\n")
+        out.push_str(skill.body)
+        let files = agent.skills.supporting_files(found.path)
+        if files.len() > 0 {
+            out.push_str("\n\nFiles beside this skill, which you can read with read_file:\n")
+            for f in files {
+                out.push_str("  ")
+                out.push_str(f)
+                out.push_str("\n")
+            }
+        }
+        return Outcome { text: out.to_str(), ok: true }
+    }
+    Outcome { text: "there is no skill called ${wanted}", ok: false }
+}
+
+fn write_file(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "write_file: the arguments were not valid JSON", ok: false },
+    }
+    let path = match args.path {
+        .Some(p) => p,
+        .None => return Outcome { text: "write_file: the path argument is required", ok: false },
+    }
+    let content = match args.content {
+        .Some(c) => c,
+        .None => return Outcome { text: "write_file: the content argument is required", ok: false },
+    }
+    let dir = try { std.path.parent(path)? } catch {
+        std.NotFound { .. } => return Outcome { text: "write_file needs a path with a parent directory", ok: false },
+    }
+    if dir.len() > 0 {
+        let there = try { std.sys.Fs.exists(dir)? } catch {
+            std.sys.IoError { .. } => return Outcome { text: "write_file could not look at ${dir}", ok: false },
+        }
+        if !there {
+            try { std.sys.Fs.make_dir_all(dir)? } catch {
+                std.sys.IoError { .. } => return Outcome { text: "write_file could not create ${dir}", ok: false },
+            }
+        }
+    }
+    try { std.sys.write_text(path, content)? } catch {
+        std.sys.IoError { .. } => return Outcome { text: "write_file failed on ${path}", ok: false },
+    }
+    // A file the agent wrote is something the agent produced, so it goes in
+    // the library.
+    let artifact_id = "file-${path}"
+    let title = try { std.path.file_name(path)? } catch { std.NotFound { .. } => path.clone() }
+    let _ = try { agent.artifacts.record(ctx.cfg.artifact_db, agent.artifacts.NewArtifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), now: ctx.now.clone() })? } catch { e => agent.artifacts.Artifact { id: artifact_id.clone(), kind: "file", title: title.clone(), value: path.clone(), session_id: ctx.cfg.session_id.clone(), created_at: ctx.now.clone(), versions: 0 } }
+    Outcome { text: "wrote ${path}", ok: true }
+}
+
+fn list_dir(arguments: str) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "list_dir: the arguments were not valid JSON", ok: false },
+    }
+    let path = match args.path {
+        .Some(p) => p,
+        .None => return Outcome { text: "list_dir: the path argument is required", ok: false },
+    }
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { .. } => return Outcome { text: "list_dir could not list ${path}", ok: false },
+    }
+    let out = std.text.Builder.new()
+    for e in entries {
+        out.push_str(e.name)
+        out.push_str("\n")
+    }
+    Outcome { text: out.to_str(), ok: true }
+}
+
+/// The path of the batch file a command is written to.
+///
+/// cmd.exe reads a forward slash in a path as the start of a SWITCH.
+/// A RELATIVE path written with one - "data/seraph-agent-cmd-x.cmd" -
+/// is therefore read as the command "data" with the switch
+/// "/seraph-agent-cmd-x.cmd", and cmd.exe answers:
+///
+///   'data' is not recognized as an internal or external command
+///
+/// which reads like a broken PATH or a missing program, and is
+/// neither. An absolute path with a forward slash is fine - cmd.exe
+/// only misreads the slash when the path starts with something it
+/// takes for a command name.
+///
+/// So the path is put in the form cmd.exe understands: backslashes, and
+/// quoted when it holds a space (a quoted path with a forward slash
+/// inside does not work, so the slashes go first).
+pub fn command_path(dir: str, stamp: str) -> str {
+    let p = std.path.join(dir, "seraph-agent-cmd-${stamp}.cmd")
+    windows_path(p)
+}
+
+/// Put a path in the form cmd.exe reads it.
+///
+/// Backslashes, and quotes when there is a space in it.
+pub fn windows_path(p: str) -> str {
+    let fixed = p.replace("/", "\\")
+    if fixed.contains(" ") && !(fixed.starts_with("\"") && fixed.ends_with("\"")) {
+        return "\"${fixed}\""
+    }
+    fixed
+}
+
+/// What running a command produced.
+pub struct Run {
+    /// What it printed.
+    pub text: str,
+    /// Its exit code.
+    pub code: u64,
+    /// True when the process could not be started at all.
+    pub failed_to_start: bool,
+}
+
+/// Write a command to a batch file and run that file.
+///
+/// The batch file is the point: a command line with quotes in it cannot
+/// be handed to cmd.exe as an argument, because Windows quotes the
+/// argument and escapes the quotes inside it and cmd.exe does not
+/// understand the escapes. In a file there is no argument to quote, so
+/// the command is exactly what was asked for.
+pub struct Batch {
+    /// The command processor to run it with.
+    pub shell: str
+    /// The file to write the command into.
+    pub temp: str
+    /// The command itself.
+    pub command: str
+    /// The line that sets the PATH for the command.
+    pub path_line: str
+}
+
+pub fn run_in_batch(batch: Batch) -> Run needs { std.sys.Process, std.sys.Fs } {
+    let shell = batch.shell.clone()
+    let temp = batch.temp.clone()
+    let command = batch.command.clone()
+    let path_line = batch.path_line.clone()
+    try { std.sys.Fs.write_atomic(temp, std.bytes.of_str(
+        "@echo off\r\n${path_line}${command}\r\n"
+    ))? } catch { std.sys.IoError { .. } => return Run { text: "", code: 255, failed_to_start: true } }
+    let cmd = std.sys.Command.win_shell(shell, temp)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return Run { text: "", code: 255, failed_to_start: true },
+    }
+    let _ = std.sys.Fs.remove(temp) ?? ()
+    let text = std.text.Builder.new()
+    if out.stdout.len() > 0 {
+        text.push_str(out.stdout)
+    }
+    if out.stderr.len() > 0 {
+        if text.len() > 0 {
+            text.push_str("\n")
+        }
+        text.push_str(out.stderr)
+    }
+    let code = match out.status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => number.to_u64(),
+        .Unknown => 255,
+    }
+    Run { text: text.to_str(), code: code, failed_to_start: false }
+}
+
+fn run_command(arguments: str, ctx: Context) -> Outcome needs { std.sys.Process, std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "run_command: the arguments were not valid JSON", ok: false },
+    }
+    let command = match args.command {
+        .Some(c) => c,
+        .None => return Outcome { text: "run_command: the command argument is required", ok: false },
+    }
+    // The command goes into a temporary batch file, and cmd.exe runs that.
+    //
+    // A command line with quotes in it - which is most of them - cannot
+    // be handed to cmd.exe as an argument. Windows quotes the argument
+    // and escapes the quotes inside it, cmd.exe does not understand the
+    // escapes, and the process does not start at all. In a file there is
+    // no argument to quote, so the command is exactly what was asked
+    // for: `findstr /c:"ordinary" file | find /c /v ""` works, where as
+    // an argument it did not.
+    let dir = std.path.parent(ctx.cfg.mem_path) ?? "."
+    let path_line = "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n"
+    let stamp = std.text.replace(ctx.now, ":", "-")
+    let temp = command_path(dir, stamp)
+    let out = run_in_batch(Batch { shell: ctx.cfg.shell.clone(), temp: temp.clone(), command: command.clone(), path_line: path_line })
+    if out.failed_to_start {
+        return Outcome { text: "run_command failed to start: ${command} (the command is in ${temp})", ok: false }
+    }
+    let text = std.text.Builder.new()
+    text.push_str(out.text)
+    text.push_str("\n[exit ")
+    text.push_u64(out.code)
+    text.push_str("]")
+    Outcome { text: text.to_str(), ok: out.code == 0 }
+}
+
+fn remember(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "remember: the arguments were not valid JSON", ok: false },
+    }
+    let text = match args.text {
+        .Some(t) => t,
+        .None => return Outcome { text: "remember: the text argument is required", ok: false },
+    }
+    // The structure around the fact comes from the agent, which is the one
+    // that knows what it is remembering and why.
+    let about = match args.about {
+        .Some(a) => a,
+        .None => "",
+    }
+    let context = match args.context {
+        .Some(c) => c,
+        .None => "",
+    }
+    let kind = match args.kind {
+        .Some(k) => k,
+        .None => "fact",
+    }
+    let replaces = match args.replaces {
+        .Some(r) => r,
+        .None => 0,
+    }
+    let fact = agent.memory.NewFact {
+        text: text,
+        about: about,
+        kind: kind,
+        context: context,
+        session_id: ctx.cfg.session_id.clone(),
+        created_at: ctx.now.clone(),
+        replaces: replaces,
+    }
+    let id = try { agent.memory.remember(ctx.cfg.mem_path, fact)? } catch {
+        _ => return Outcome { text: "remember failed to store the fact", ok: false },
+    }
+    Outcome { text: "remembered (id ${id})", ok: true }
+}
+
+fn recall(arguments: str, mem_path: str) -> Outcome needs { std.sys.Fs } {
+    let args = match parse_args(arguments) {
+        .Some(a) => a,
+        .None => return Outcome { text: "recall: the arguments were not valid JSON", ok: false },
+    }
+    let query = match args.query {
+        .Some(q) => q,
+        .None => return Outcome { text: "recall: the query argument is required", ok: false },
+    }
+    // The recall is CONTEXT based: the query is the context, and the facts
+    // that bear on it come with the facts they are related to.
+    let facts = try { agent.memory.recall(mem_path, query, RECALL_LIMIT)? } catch {
+        e => {
+            return Outcome { text: "recall failed to read the memory", ok: false }
+        },
+    }
+    if facts.len() == 0 {
+        return Outcome { text: "no matching facts", ok: true }
+    }
+    let out = std.text.Builder.new()
+    for f in facts {
+        out.push_str("- ")
+        if f.context.len() > 0 {
+            out.push_str("[${f.context}] ")
+        }
+        out.push_str(f.text)
+        if f.about.len() > 0 {
+            out.push_str(" (about ${f.about})")
+        }
+        out.push_str("\n")
+    }
+    Outcome { text: out.to_str(), ok: true }
+}
+
+/// How many facts a recall brings back.
+pub const RECALL_LIMIT: u64 = 12
