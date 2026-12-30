@@ -45,7 +45,7 @@ pub fn multipart(boundary: str, filename: str, move audio: Vec<u8>) -> Vec<u8> {
 /// because JSON is what the API speaks.
 pub fn transcribe(base: str, req: Request) -> Transcript needs { http.Client } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.Malformed } {
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(req.audio), std.enc.Base64.Standard)?
-    let boundary = "----bloodagentvoice"
+    let boundary = "----seraphagentvoice"
     let body = multipart(boundary, "recording.webm", bytes)
 
     let call = http.ClientRequest.post("${base}/v1/audio/transcriptions")

@@ -1,7 +1,7 @@
 [
  {
   "id": "find-the-gate",
-  "prompt": "What is the exact filename of the file that holds the gate that refuses dangerous commands? Use list_dir on C:/Users/steph/blood-agent to find out. Give just the filename.",
+  "prompt": "What is the exact filename of the file that holds the gate that refuses dangerous commands? Use list_dir on C:/Users/steph/seraph-agent to find out. Give just the filename.",
   "criteria": [
    {
     "kind": "contains",
@@ -56,7 +56,7 @@
  },
  {
   "id": "report-one-line-only",
-  "prompt": "Read the file C:/Users/steph/blood-agent/loop-fixture.txt and reply with ONLY the text of line 137. No preamble, no explanation, no quotes, no code formatting, no file name - just the line itself.",
+  "prompt": "Read the file C:/Users/steph/seraph-agent/loop-fixture.txt and reply with ONLY the text of line 137. No preamble, no explanation, no quotes, no code formatting, no file name - just the line itself.",
   "criteria": [
    {
     "kind": "exact",
@@ -68,7 +68,7 @@
  },
  {
   "id": "count-the-filler-lines",
-  "prompt": "How many of the lines in C:/Users/steph/blood-agent/loop-fixture.txt contain the word ordinary?",
+  "prompt": "How many of the lines in C:/Users/steph/seraph-agent/loop-fixture.txt contain the word ordinary?",
   "criteria": [
    {
     "kind": "exact",
@@ -80,7 +80,7 @@
  },
  {
   "id": "count-the-filler-lines-value",
-  "prompt": "How many of the lines in C:/Users/steph/blood-agent/loop-fixture.txt contain the word ordinary?",
+  "prompt": "How many of the lines in C:/Users/steph/seraph-agent/loop-fixture.txt contain the word ordinary?",
   "criteria": [
    {
     "kind": "contains",
@@ -91,7 +91,7 @@
  },
  {
   "id": "explain-the-odd-line",
-  "prompt": "In one sentence, say what line 301 of C:/Users/steph/blood-agent/loop-fixture.txt contains and why it is different from the rest.",
+  "prompt": "In one sentence, say what line 301 of C:/Users/steph/seraph-agent/loop-fixture.txt contains and why it is different from the rest.",
   "criteria": [
    {
     "kind": "contains",
