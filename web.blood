@@ -12,6 +12,10 @@ pub fn page() -> str {
     b.push_str("<meta charset='utf-8'>\n")
     b.push_str("<meta name='viewport' content='width=device-width, initial-scale=1'>\n")
     b.push_str("<title>Seraph Agent</title>\n")
+    // The favicon is the orb, in the theme that is on. The browser asks
+    // for /favicon.ico by itself, so that one is the dark theme's, and
+    // the script below points the icon at the theme that is actually on.
+    b.push_str("<link rel='icon' id='favicon' href='/favicon-dark.ico'>\n")
     // The theme is set before the page is drawn, so it does not flash
     // the wrong colours on the way in.
     b.push_str("<script>try{document.documentElement.setAttribute('data-theme',localStorage.getItem('blood-theme')||'dark')}catch(e){}</script>\n")
@@ -216,7 +220,9 @@ fn script() -> str {
     b.push_str("applyTheme(document.documentElement.getAttribute('data-theme')||'dark')}\n")
     b.push_str("function applyTheme(name){document.documentElement.setAttribute('data-theme',name);\n")
     b.push_str("try{localStorage.setItem('blood-theme',name)}catch(e){}\n")
-    b.push_str("var bs=document.querySelectorAll('#themes button');for(var i=0;i<bs.length;i++){bs[i].classList.toggle('on',bs[i].dataset.theme===name)}}\n")
+    b.push_str("var bs=document.querySelectorAll('#themes button');for(var i=0;i<bs.length;i++){bs[i].classList.toggle('on',bs[i].dataset.theme===name)}\n")
+    // The favicon is the orb, so it follows the theme.
+    b.push_str("var fav=el('favicon');if(fav){fav.href='/favicon-'+name+'.ico'}}\n")
     b.push_str("function boot(){")
     b.push_str("api('/api/status').then(function(s){el('who').textContent=s.agent;el('whoami').textContent=s.model+' - '+s.tools.length+' tools, '+s.sessions+' conversations, '+s.facts+' facts'})\n")
     b.push_str("post('/api/sessions',{title:'Browser'}).then(function(s){sid=s.id;say('sys','a new conversation: '+sid)})\n")

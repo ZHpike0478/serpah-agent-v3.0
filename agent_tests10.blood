@@ -1,0 +1,86 @@
+namespace agent_tests10
+
+// The tests for the favicon: the orb is the page's icon, in the theme
+// that is on.
+
+/// The favicon file for one theme, as bytes.
+priv fn favicon(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    agent.api.favicon_bytes(name)
+}
+
+/// Every theme has an icon, and it is a real ICO file.
+test "each theme has a favicon that is an icon" {
+    provide { std.sys.Host } {
+        let names = ["favicon.ico", "favicon-light.ico", "favicon-dark.ico",
+                     "favicon-jarvis.ico", "favicon-hal.ico", "favicon-ember.ico"]
+        for name in names {
+            let bytes = favicon(name)
+            assert bytes.len() > 0
+            // An ICO starts with a zero reserved word, then 1 for "icon".
+            assert bytes[0] == 0
+            assert bytes[1] == 0
+            assert bytes[2] == 1
+            assert bytes[3] == 0
+        }
+    }
+}
+
+/// The icon carries the three sizes a browser wants.
+test "the favicon has a 16, a 32 and a 64" {
+    provide { std.sys.Host } {
+        let bytes = favicon("favicon.ico")
+        // The header says how many pictures are in it.
+        let count = bytes[4].to_u32() + (bytes[5].to_u32() * 256)
+        assert count == 3
+        // Each entry says how wide the picture is; 256 is stored as 0.
+        let widths: Vec<u32> = Vec.new()
+        for i in 0..count {
+            let at = 6 + (i * 16)
+            let w = bytes[at]
+            widths.push(if w == 0 { 256u32 } else { w.to_u32() })
+        }
+        assert widths.contains(16)
+        assert widths.contains(32)
+        assert widths.contains(64)
+    }
+}
+
+/// Each picture inside is a PNG, which is what a browser expects.
+test "the pictures inside the favicon are PNGs" {
+    provide { std.sys.Host } {
+        let bytes = favicon("favicon.ico")
+        let count = bytes[4].to_u32() + (bytes[5].to_u32() * 256)
+        for i in 0..count {
+            let at = 6 + (i * 16)
+            let size = bytes[at+8].to_u32() + (bytes[at+9].to_u32() * 256) + (bytes[at+10].to_u32() * 65536) + (bytes[at+11].to_u32() * 16777216)
+            let off = bytes[at+12].to_u32() + (bytes[at+13].to_u32() * 256) + (bytes[at+14].to_u32() * 65536) + (bytes[at+15].to_u32() * 16777216)
+            // The PNG signature.
+            assert bytes[off] == 137
+            assert bytes[off+1] == 80
+            assert bytes[off+2] == 78
+            assert bytes[off+3] == 71
+            assert size > 0
+        }
+    }
+}
+
+/// The themes look different from one another.
+test "the themes have their own colours" {
+    provide { std.sys.Host } {
+        let dark = favicon("favicon-dark.ico")
+        let hal = favicon("favicon-hal.ico")
+        let jarvis = favicon("favicon-jarvis.ico")
+        // Same shape, so the same length, but not the same pixels.
+        assert dark != hal
+        assert jarvis != dark
+        assert hal != jarvis
+    }
+}
+
+/// An icon that is not there is not an error: it is an empty result, so
+/// the page can fall back to the browser's own icon.
+test "a favicon that is not there comes back empty" {
+    provide { std.sys.Host } {
+        assert favicon("favicon-nope.ico").len() == 0
+    }
+}

@@ -327,6 +327,34 @@ service Agent {
     @http.get(path: "/orb.js")
     fn orb_script() -> http.Response
 
+    /// The orb as the page's favicon.
+    ///
+    /// A browser asks for /favicon.ico on its own, so that is the route
+    /// it gets. The page also names the theme's own file, so the favicon
+    /// is the colour of the theme that is on.
+    @http.get(path: "/favicon.ico")
+    fn favicon_default() -> http.Response
+
+    /// The favicon for one theme.
+    @http.get(path: "/favicon-light.ico")
+    fn favicon_light() -> http.Response
+
+    /// The favicon for the dark theme.
+    @http.get(path: "/favicon-dark.ico")
+    fn favicon_dark() -> http.Response
+
+    /// The favicon for the Jarvis theme.
+    @http.get(path: "/favicon-jarvis.ico")
+    fn favicon_jarvis() -> http.Response
+
+    /// The favicon for the HAL 9000 theme.
+    @http.get(path: "/favicon-hal.ico")
+    fn favicon_hal() -> http.Response
+
+    /// The favicon for the Ember theme.
+    @http.get(path: "/favicon-ember.ico")
+    fn favicon_ember() -> http.Response
+
     /// Who the agent is, what it can do and what it knows.
     @http.get(path: "/api/status")
     fn status() -> StatusView
@@ -692,6 +720,32 @@ fn orb_script() -> str needs { std.sys.Fs } {
     text
 }
 
+/// The favicon file for one theme, as bytes.
+///
+/// The pictures live in assets/, drawn from the orb itself. An empty
+/// result means the file is not there, and the page falls back to the
+/// browser's own icon rather than showing a broken one.
+fn favicon_bytes(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    let path = "assets/${name}"
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return Vec.new() }
+}
+
+/// The favicon for one theme, as a response.
+///
+/// The orb is drawn on a canvas, so a favicon has to be a picture of it.
+/// One per theme, because the orb takes its colour from the theme, and
+/// the page can be in any of the five.
+///
+/// The file is read from disk rather than drawn here: a canvas needs a
+/// browser, and the picture is already there.
+fn favicon_response(name: str) -> http.Response needs { std.sys.Fs } {
+    let body = favicon_bytes(name)
+    if body.len() == 0 {
+        return http.Response.empty(404)
+    }
+    http.Response.with_content_type(http.Response.bytes(200, body), "image/x-icon")
+}
+
 priv fn sources_view(state: std.sync.Shared<std.sync.Mutex<State>>) -> Vec<agent.sources.Source> {
     let s = snapshot(state)
     s.sources
@@ -771,6 +825,36 @@ layer AgentLayer(move state: std.sync.Shared<std.sync.Mutex<State>>): Agent need
     fn orb_script() -> http.Response {
         let body = orb_script()
         http.Response.with_content_type(http.Response.ok(body), "application/javascript")
+    }
+
+    /// The favicon a browser asks for by itself.
+    fn favicon_default() -> http.Response {
+        favicon_response("favicon.ico")
+    }
+
+    /// The favicon for the light theme.
+    fn favicon_light() -> http.Response {
+        favicon_response("favicon-light.ico")
+    }
+
+    /// The favicon for the dark theme.
+    fn favicon_dark() -> http.Response {
+        favicon_response("favicon-dark.ico")
+    }
+
+    /// The favicon for the Jarvis theme.
+    fn favicon_jarvis() -> http.Response {
+        favicon_response("favicon-jarvis.ico")
+    }
+
+    /// The favicon for the HAL 9000 theme.
+    fn favicon_hal() -> http.Response {
+        favicon_response("favicon-hal.ico")
+    }
+
+    /// The favicon for the Ember theme.
+    fn favicon_ember() -> http.Response {
+        favicon_response("favicon-ember.ico")
     }
 
     /// Transcribe a recording.

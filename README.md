@@ -88,6 +88,8 @@ other.
 | GET | `/api/artifacts` | everything it produced |
 | GET | `/api/inbox` | what arrived while nobody was watching |
 | POST | `/api/inbox/{id}/read` | mark one as read |
+| GET | `/favicon.ico` | the orb, in the dark theme — what a browser asks for |
+| GET | `/favicon-{theme}.ico` | the orb, in that theme |
 
 ## The tools
 
@@ -546,6 +548,21 @@ because they are sharp edges and scaling would blur them.
 The script is `assets/orb.js`, served at `/orb.js` as JavaScript, and
 the canvas is in the conversation pane. `prefers-reduced-motion` stops
 it flowing and leaves it drawn once.
+
+### The orb is the favicon
+
+The page's icon is the orb. A favicon cannot be a canvas, so the orb
+is **drawn once per theme and kept as a picture**: `assets/favicon-*.ico`,
+each holding a 16, a 32 and a 64 pixel frame.
+
+The pictures are made from the orb itself, not drawn separately by hand.
+The page's own drawing code is run in a browser, the canvas is rendered
+at a larger size and scaled down, and the frames are packed into an ICO.
+So the icon is the same plasma the page shows, in the same colours.
+
+There is one file per theme, and the page points the icon at the theme
+that is on — switch to HAL 9000 and the tab icon turns red. A browser
+that asks for `/favicon.ico` on its own gets the dark theme's.
 
 | | |
 |---|---|
