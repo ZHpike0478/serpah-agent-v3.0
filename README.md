@@ -369,6 +369,37 @@ way:
 So the batch file sets a Windows-first PATH for its own commands, and
 the launcher does the same for the whole agent.
 
+### The batch file's own path
+
+There is a third trap, in the name of the batch file rather than in the
+command. **cmd.exe reads a forward slash in a path as the start of a
+switch.** A RELATIVE path written with one - `data/seraph-agent-cmd-x.cmd`
+- is therefore read as the command `data` with the switch
+`/seraph-agent-cmd-x.cmd`, and cmd.exe answers:
+
+```
+'data' is not recognized as an internal or external command
+```
+
+which reads like a broken PATH or a missing program, and is neither. The
+data directory is relative by default, so this is what the agent really
+hit. An ABSOLUTE path with a forward slash is fine - cmd.exe only
+misreads the slash when the path begins with something it takes for a
+command name.
+
+So the path is built with backslashes, and quoted when it holds a space
+(a quoted path with a forward slash inside does not work, so the
+slashes are changed first).
+
+### The build tools
+
+`cmake`, `ninja` and `make` live in MSYS2's `ucrt64\bin`, and the
+compiler with them, so the launcher puts that directory on the PATH.
+`ucrt64\bin` comes FIRST of the two MSYS2 directories: the `cmake` in
+`usr\bin` is an MSYS2 build that works in POSIX paths (`/ucrt64/bin/cc.exe`)
+and cannot drive a native Windows build, while the one in `ucrt64\bin`
+is a native Windows build that matches the `gcc` beside it.
+
 ## The lint
 
 `blood lint` had **403 findings** in the agent's own code. It has **0**

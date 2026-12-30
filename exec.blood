@@ -388,6 +388,98 @@ fn list_dir(arguments: str) -> Outcome needs { std.sys.Fs } {
     Outcome { text: out.to_str(), ok: true }
 }
 
+/// The path of the batch file a command is written to.
+///
+/// cmd.exe reads a forward slash in a path as the start of a SWITCH.
+/// A RELATIVE path written with one - "data/seraph-agent-cmd-x.cmd" -
+/// is therefore read as the command "data" with the switch
+/// "/seraph-agent-cmd-x.cmd", and cmd.exe answers:
+///
+///   'data' is not recognized as an internal or external command
+///
+/// which reads like a broken PATH or a missing program, and is
+/// neither. An absolute path with a forward slash is fine - cmd.exe
+/// only misreads the slash when the path starts with something it
+/// takes for a command name.
+///
+/// So the path is put in the form cmd.exe understands: backslashes, and
+/// quoted when it holds a space (a quoted path with a forward slash
+/// inside does not work, so the slashes go first).
+pub fn command_path(dir: str, stamp: str) -> str {
+    let p = std.path.join(dir, "seraph-agent-cmd-${stamp}.cmd")
+    windows_path(p)
+}
+
+/// Put a path in the form cmd.exe reads it.
+///
+/// Backslashes, and quotes when there is a space in it.
+pub fn windows_path(p: str) -> str {
+    let fixed = p.replace("/", "\\")
+    if fixed.contains(" ") && !(fixed.starts_with("\"") && fixed.ends_with("\"")) {
+        return "\"${fixed}\""
+    }
+    fixed
+}
+
+/// What running a command produced.
+pub struct Run {
+    /// What it printed.
+    pub text: str,
+    /// Its exit code.
+    pub code: u64,
+    /// True when the process could not be started at all.
+    pub failed_to_start: bool,
+}
+
+/// Write a command to a batch file and run that file.
+///
+/// The batch file is the point: a command line with quotes in it cannot
+/// be handed to cmd.exe as an argument, because Windows quotes the
+/// argument and escapes the quotes inside it and cmd.exe does not
+/// understand the escapes. In a file there is no argument to quote, so
+/// the command is exactly what was asked for.
+pub struct Batch {
+    /// The command processor to run it with.
+    pub shell: str
+    /// The file to write the command into.
+    pub temp: str
+    /// The command itself.
+    pub command: str
+    /// The line that sets the PATH for the command.
+    pub path_line: str
+}
+
+pub fn run_in_batch(batch: Batch) -> Run needs { std.sys.Process, std.sys.Fs } {
+    let shell = batch.shell.clone()
+    let temp = batch.temp.clone()
+    let command = batch.command.clone()
+    let path_line = batch.path_line.clone()
+    try { std.sys.Fs.write_atomic(temp, std.bytes.of_str(
+        "@echo off\r\n${path_line}${command}\r\n"
+    ))? } catch { std.sys.IoError { .. } => return Run { text: "", code: 255, failed_to_start: true } }
+    let cmd = std.sys.Command.win_shell(shell, temp)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return Run { text: "", code: 255, failed_to_start: true },
+    }
+    let _ = std.sys.Fs.remove(temp) ?? ()
+    let text = std.text.Builder.new()
+    if out.stdout.len() > 0 {
+        text.push_str(out.stdout)
+    }
+    if out.stderr.len() > 0 {
+        if text.len() > 0 {
+            text.push_str("\n")
+        }
+        text.push_str(out.stderr)
+    }
+    let code = match out.status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => number.to_u64(),
+        .Unknown => 255,
+    }
+    Run { text: text.to_str(), code: code, failed_to_start: false }
+}
+
 fn run_command(arguments: str, ctx: Context) -> Outcome needs { std.sys.Process, std.sys.Fs } {
     let args = match parse_args(arguments) {
         .Some(a) => a,
@@ -409,36 +501,17 @@ fn run_command(arguments: str, ctx: Context) -> Outcome needs { std.sys.Process,
     let dir = std.path.parent(ctx.cfg.mem_path) ?? "."
     let path_line = "set \"PATH=C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;%PATH%\"\r\n"
     let stamp = std.text.replace(ctx.now, ":", "-")
-    let temp = "${dir}/seraph-agent-cmd-${stamp}.cmd"
-    try { std.sys.Fs.write_atomic(temp, std.bytes.of_str(
-        "@echo off\r\n${path_line}${command}\r\n"
-    ))? } catch { std.sys.IoError { .. } => return Outcome { text: "run_command could not write the command to a file", ok: false } }
-    let cmd = std.sys.Command.win_shell(ctx.cfg.shell, temp)
-    let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { .. } => {
-            return Outcome { text: "run_command failed to start: ${command} (the command is in ${temp})", ok: false }
-        },
+    let temp = command_path(dir, stamp)
+    let out = run_in_batch(Batch { shell: ctx.cfg.shell.clone(), temp: temp.clone(), command: command.clone(), path_line: path_line })
+    if out.failed_to_start {
+        return Outcome { text: "run_command failed to start: ${command} (the command is in ${temp})", ok: false }
     }
-    let _ = std.sys.Fs.remove(temp) ?? ()
     let text = std.text.Builder.new()
-    if out.stdout.len() > 0 {
-        text.push_str(out.stdout)
-    }
-    if out.stderr.len() > 0 {
-        if text.len() > 0 {
-            text.push_str("\n")
-        }
-        text.push_str(out.stderr)
-    }
-    let code = match out.status {
-        .Code { code } => code.to_u64(),
-        .Signal { number } => number.to_u64(),
-        .Unknown => 255,
-    }
+    text.push_str(out.text)
     text.push_str("\n[exit ")
-    text.push_u64(code)
+    text.push_u64(out.code)
     text.push_str("]")
-    Outcome { text: text.to_str(), ok: code == 0 }
+    Outcome { text: text.to_str(), ok: out.code == 0 }
 }
 
 fn remember(arguments: str, ctx: Context) -> Outcome needs { std.sys.Fs } {
