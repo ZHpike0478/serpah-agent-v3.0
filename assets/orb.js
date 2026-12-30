@@ -1,91 +1,47 @@
-/* The orb: a particle network, turning.
+/* The orb: a plasma sphere, breathing.
  *
- * It is drawn rather than photographed. The picture this is based on is
- * a photograph of a terminal showing a particle nebula: points joined
- * by thin lines, with a white-hot core where they crowd together.
- * Drawing it means it is sharp at any size, it turns on its own axis,
- * and it takes the theme's colour.
+ * It is drawn rather than photographed. The picture it is based on is a
+ * violet ball of plasma: a dense purple body with pale veins swirling
+ * through it, a white-hot core, a bright rim, and a bloom of light
+ * around the outside. Drawing it means it is sharp at any size and the
+ * veins actually flow.
  *
- * The points sit in a sphere: some crowd the middle, some float on the
- * outer shell with a few strays beyond. The links are fixed at the
- * start - each point is joined to its nearest neighbours - so the
- * network keeps its shape while it turns.
+ * How it is made:
+ *
+ *   - a low resolution buffer is filled pixel by pixel. Each pixel is
+ *     displaced by a field of noise that is itself displaced by
+ *     another field, so the veins swirl rather than merely wobble;
+ *   - the veins are where a sine crosses zero, which makes them thin
+ *     and bright rather than broad and soft;
+ *   - the core is a gaussian, so it is brightest at the middle and
+ *     falls away quickly;
+ *   - the buffer is then scaled up, and the smoothing does the rest.
+ *
+ * The rim and the outer bloom are drawn at full size on top, because
+ * they are the sharp edges and scaling would blur them.
  */
 
 (function () {
   'use strict';
 
-  var COUNT = 460;
-  var SPIN = 0.13;          // radians a second
   var TAU = Math.PI * 2;
 
-  /* A small random number generator with a fixed seed, so the orb is
-     the same shape every time it is opened. */
-  function seeded(seed) {
-    var s = seed >>> 0;
-    return function () {
-      s += 0x6d2b79f5;
-      var t = s;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
+  /* The palette, taken from the picture it is based on: a deep violet
+     body, pale magenta veins, and a white core. */
+  var DEEP = [44, 2, 150];
+  var MID = [104, 12, 220];
+  var BRIGHT = [214, 92, 255];
+  var HOT = [255, 240, 255];
+  var RIM = [158, 58, 250];
+  var BLOOM = [120, 34, 250];
+
+  function clamp(v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
   }
 
-  function build() {
-    var rnd = seeded(20261229);
-    var pts = [];
-    var i;
-
-    for (i = 0; i < COUNT; i++) {
-      var u = rnd() * 2 - 1;
-      var a = rnd() * TAU;
-      var r = Math.sqrt(Math.max(0, 1 - u * u));
-      var dir = { x: Math.cos(a) * r, y: u, z: Math.sin(a) * r };
-
-      var rad;
-      if (i % 5 < 3) {
-        /* The crowded middle. */
-        rad = Math.pow(rnd(), 2.2) * 0.52;
-      } else if (i % 5 < 4) {
-        /* The shell. */
-        rad = 0.56 + rnd() * 0.26;
-      } else {
-        /* The strays. */
-        rad = 0.86 + rnd() * 0.20;
-      }
-      pts.push({
-        x: dir.x * rad,
-        y: dir.y * rad,
-        z: dir.z * rad,
-        w: rnd()
-      });
-    }
-
-    /* Each point is joined to its nearest neighbours, once, and never
-       again - so the links turn with the points. */
-    var links = [];
-    var seen = {};
-    for (i = 0; i < pts.length; i++) {
-      var order = [];
-      for (var j = 0; j < pts.length; j++) {
-        if (i === j) continue;
-        var dx = pts[i].x - pts[j].x;
-        var dy = pts[i].y - pts[j].y;
-        var dz = pts[i].z - pts[j].z;
-        order.push({ j: j, d: Math.sqrt(dx * dx + dy * dy + dz * dz) });
-      }
-      order.sort(function (a, b) { return a.d - b.d; });
-      var want = pts[i].w < 0.25 ? 6 : 4;
-      for (var k = 0; k < want; k++) {
-        if (order[k].d > 0.21) break;
-        var key = i < order[k].j ? i + ':' + order[k].j : order[k].j + ':' + i;
-        if (seen[key]) continue;
-        seen[key] = 1;
-        links.push([i, order[k].j]);
-      }
-    }
-    return { pts: pts, links: links };
+  function smooth(edge0, edge1, x) {
+    var t = clamp((x - edge0) / (edge1 - edge0));
+    return t * t * (3 - 2 * t);
   }
 
   function mix(a, b, t) {
@@ -96,128 +52,158 @@
     ];
   }
 
-  function parseColour(value, fallback) {
-    var v = (value || '').trim();
-    var m = v.match(/^rgba?\(([^)]+)\)$/);
-    if (!m) return fallback;
-    var parts = m[1].split(',').map(function (n) { return parseFloat(n); });
-    if (parts.length < 3 || parts.some(function (n) { return isNaN(n); })) return fallback;
-    return [parts[0], parts[1], parts[2]];
+  /* A number that looks random but always is the same for the same
+     inputs, so the plasma does not crawl between frames. */
+  function hash(x, y, seed) {
+    var h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 362437);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
+  /* Value noise: a grid of random numbers, smoothed. */
+  function noise(x, y, seed) {
+    var xi = Math.floor(x);
+    var yi = Math.floor(y);
+    var xf = x - xi;
+    var yf = y - yi;
+    var u = xf * xf * (3 - 2 * xf);
+    var v = yf * yf * (3 - 2 * yf);
+    var a = hash(xi, yi, seed);
+    var b = hash(xi + 1, yi, seed);
+    var c = hash(xi, yi + 1, seed);
+    var d = hash(xi + 1, yi + 1, seed);
+    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+  }
+
+  /* Several layers of noise, each finer than the last. */
+  function fbm(x, y, seed) {
+    var sum = 0;
+    var amp = 0.5;
+    var freq = 1;
+    for (var i = 0; i < 4; i++) {
+      sum += amp * noise(x * freq, y * freq, seed + i * 17);
+      freq *= 2.03;
+      amp *= 0.5;
+    }
+    return sum;
   }
 
   function start(canvas) {
     var ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    var net = build();
-    var style = window.getComputedStyle(document.documentElement);
-    var accent = parseColour(style.getPropertyValue('--accent'), [110, 168, 255]);
-    var hot = [223, 250, 255];
     var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    var angle = 0;
-    var tilt = 0;
-    var last = 0;
-    var running = true;
+    var buffer = document.createElement('canvas');
+    var bctx = buffer.getContext('2d');
+    var image = null;
+    var res = 0;
 
     function size() {
       var dpr = Math.min(2, window.devicePixelRatio || 1);
-      var side = Math.max(80, Math.round(canvas.clientWidth || 202));
+      var side = Math.max(80, Math.round(canvas.clientWidth || 212));
       canvas.width = Math.round(side * dpr);
       canvas.height = Math.round(side * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      /* The plasma is soft, so it can be made small and scaled up. */
+      res = Math.min(190, canvas.width);
+      buffer.width = res;
+      buffer.height = res;
+      image = bctx.createImageData(res, res);
       return side;
     }
 
     var side = size();
 
-    function draw(now) {
-      var dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
-      last = now;
-      if (running && !reduced) {
-        angle += dt * SPIN;
-        tilt = Math.sin(now / 5200) * 0.20;
-      }
+    function plasma(t) {
+      var data = image.data;
+      var half = res / 2;
+      var i = 0;
+      for (var y = 0; y < res; y++) {
+        var v = (y - half) / half;
+        for (var x = 0; x < res; x++) {
+          var u = (x - half) / half;
+          var r = Math.sqrt(u * u + v * v);
 
+          if (r >= 1.0) {
+            data[i + 3] = 0;
+            i += 4;
+            continue;
+          }
+
+          /* The swirl: one noise field displaces another, and the
+             result is looked at twice more, so the veins fold back
+             on themselves. */
+          var wx = fbm(u * 1.7 + t * 0.06, v * 1.7, 11) - 0.5;
+          var wy = fbm(u * 1.7 + 5.2, v * 1.7 - t * 0.05, 23) - 0.5;
+          var q = fbm(u * 2.5 + wx * 2.4 + t * 0.04, v * 2.5 + wy * 2.4, 37);
+          var q2 = fbm(u * 2.5 + wy * 2.4 - t * 0.035, v * 2.5 + wx * 2.4, 53);
+
+          /* The veins: thin where a sine crosses zero. */
+          var s = Math.abs(Math.sin((q * 1.0 + q2 * 0.6) * 9.0 - t * 0.42));
+          var ridge = Math.pow(1 - s, 5.0);
+
+          /* The body, and the core. */
+          var body = clamp(0.14 + 0.58 * (q * 0.65 + q2 * 0.45));
+          var core = Math.exp(-r * r * 42.0);
+
+          var col = mix(DEEP, MID, body);
+          col = mix(col, BRIGHT, ridge * 0.92);
+          col = mix(col, HOT, core * 0.94);
+
+          data[i] = col[0];
+          data[i + 1] = col[1];
+          data[i + 2] = col[2];
+          data[i + 3] = Math.round(255 * smooth(1.0, 0.93, r));
+          i += 4;
+        }
+      }
+      bctx.putImageData(image, 0, 0);
+    }
+
+    function draw(now) {
+      var t = now / 1000;
+
+      plasma(t);
+
+      var R = side * 0.40;
       var cx = side / 2;
       var cy = side / 2;
-      var R = side * 0.47;
-      var ca = Math.cos(angle);
-      var sa = Math.sin(angle);
-      var ct = Math.cos(tilt);
-      var st = Math.sin(tilt);
-
-      var p = net.pts;
-      var sx = new Array(p.length);
-      var sy = new Array(p.length);
-      var sz = new Array(p.length);
-
-      for (var i = 0; i < p.length; i++) {
-        var x = p[i].x * ca - p[i].z * sa;
-        var z = p[i].x * sa + p[i].z * ca;
-        var y = p[i].y * ct - z * st;
-        z = p[i].y * st + z * ct;
-        var persp = 1 / (1 + z * 0.42);
-        sx[i] = cx + x * R * persp;
-        sy[i] = cy + y * R * persp;
-        sz[i] = z;
-      }
 
       ctx.clearRect(0, 0, side, side);
+
+      /* The bloom around the outside. */
+      var bloom = ctx.createRadialGradient(cx, cy, R * 0.86, cx, cy, side * 0.52);
+      bloom.addColorStop(0, 'rgba(' + BLOOM[0] + ',' + BLOOM[1] + ',' + BLOOM[2] + ',0.42)');
+      bloom.addColorStop(0.45, 'rgba(' + BLOOM[0] + ',' + BLOOM[1] + ',' + BLOOM[2] + ',0.10)');
+      bloom.addColorStop(1, 'rgba(' + BLOOM[0] + ',' + BLOOM[1] + ',' + BLOOM[2] + ',0)');
+      ctx.fillStyle = bloom;
+      ctx.fillRect(0, 0, side, side);
+
+      /* The sphere itself, scaled up from the small buffer. */
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(buffer, cx - R, cy - R, R * 2, R * 2);
+
+      /* The rim: a bright edge, and the glow it throws. */
+      ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-
-      /* The soft halo the cloud sits in. */
-      var haze = ctx.createRadialGradient(cx, cy, R * 0.10, cx, cy, R * 1.02);
-      haze.addColorStop(0, 'rgba(' + accent[0] + ',' + accent[1] + ',' + accent[2] + ',0.20)');
-      haze.addColorStop(0.45, 'rgba(' + accent[0] + ',' + accent[1] + ',' + accent[2] + ',0.07)');
-      haze.addColorStop(1, 'rgba(' + accent[0] + ',' + accent[1] + ',' + accent[2] + ',0)');
-      ctx.fillStyle = haze;
+      ctx.shadowColor = 'rgba(' + RIM[0] + ',' + RIM[1] + ',' + RIM[2] + ',0.95)';
+      ctx.shadowBlur = side * 0.055;
+      ctx.strokeStyle = 'rgba(' + RIM[0] + ',' + RIM[1] + ',' + RIM[2] + ',0.75)';
+      ctx.lineWidth = Math.max(1, side * 0.008);
       ctx.beginPath();
-      ctx.arc(cx, cy, R * 1.02, 0, TAU);
-      ctx.fill();
+      ctx.arc(cx, cy, R * 0.985, 0, TAU);
+      ctx.stroke();
 
-      /* The hot core. */
-      var glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.78);
-      glow.addColorStop(0, 'rgba(236,252,255,0.78)');
-      glow.addColorStop(0.18, 'rgba(196,246,255,0.34)');
-      glow.addColorStop(0.45, 'rgba(' + accent[0] + ',' + accent[1] + ',' + accent[2] + ',0.14)');
-      glow.addColorStop(1, 'rgba(' + accent[0] + ',' + accent[1] + ',' + accent[2] + ',0)');
-      ctx.fillStyle = glow;
+      ctx.shadowBlur = side * 0.10;
+      ctx.strokeStyle = 'rgba(' + RIM[0] + ',' + RIM[1] + ',' + RIM[2] + ',0.26)';
+      ctx.lineWidth = Math.max(1, side * 0.016);
       ctx.beginPath();
-      ctx.arc(cx, cy, R * 0.78, 0, TAU);
-      ctx.fill();
+      ctx.arc(cx, cy, R * 0.975, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
 
-      /* The links. */
-      ctx.lineWidth = 0.85;
-      for (var l = 0; l < net.links.length; l++) {
-        var a = net.links[l][0];
-        var b = net.links[l][1];
-        var depth = (sz[a] + sz[b]) / 2;
-        var near = Math.max(0, 1 - (depth + 0.7) / 1.4);
-        var alpha = 0.08 + near * 0.34;
-        ctx.strokeStyle = 'rgba(' + mix(accent, hot, near * 0.55).join(',') + ',' + alpha.toFixed(3) + ')';
-        ctx.beginPath();
-        ctx.moveTo(sx[a], sy[a]);
-        ctx.lineTo(sx[b], sy[b]);
-        ctx.stroke();
-      }
-
-      /* The points, white where they crowd together. */
-      for (var q = 0; q < p.length; q++) {
-        var dist = Math.sqrt(p[q].x * p[q].x + p[q].y * p[q].y + p[q].z * p[q].z);
-        var heat = Math.max(0, Math.min(1, 1 - dist / 0.52));
-        var col = mix(accent, hot, heat * heat);
-        var depthA = Math.max(0, Math.min(1, (sz[q] + 0.75) / 1.5));
-        var rad = (0.75 + (1 - depthA) * 1.7) * (0.7 + heat * 1.1);
-        ctx.fillStyle = 'rgba(' + col[0] + ',' + col[1] + ',' + col[2] + ',' + (0.42 + (1 - depthA) * 0.58).toFixed(3) + ')';
-        ctx.beginPath();
-        ctx.arc(sx[q], sy[q], rad, 0, TAU);
-        ctx.fill();
-      }
-
-      ctx.globalCompositeOperation = 'source-over';
-
-      if (running && !reduced) requestAnimationFrame(draw);
+      if (!reduced) requestAnimationFrame(draw);
     }
 
     requestAnimationFrame(draw);
@@ -226,27 +212,6 @@
       side = size();
       if (reduced) requestAnimationFrame(draw);
     });
-
-    document.addEventListener('visibilitychange', function () {
-      if (document.hidden) {
-        running = false;
-      } else if (!reduced) {
-        running = true;
-        last = 0;
-        requestAnimationFrame(draw);
-      }
-    });
-
-    /* A theme change repaints it in the new colour. */
-    var themeButtons = document.getElementById('themes');
-    if (themeButtons) {
-      themeButtons.addEventListener('click', function () {
-        window.setTimeout(function () {
-          accent = parseColour(window.getComputedStyle(document.documentElement).getPropertyValue('--accent'), accent);
-          if (reduced) requestAnimationFrame(draw);
-        }, 30);
-      });
-    }
   }
 
   function boot() {

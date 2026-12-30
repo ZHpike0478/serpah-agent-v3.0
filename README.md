@@ -519,23 +519,26 @@ panel** on the left, and the content sits beside them. The panel is
 glass like the rest of it and it stays put while the content scrolls;
 on a narrow window it becomes a bar across the top.
 
-Beside the conversation stands the **orb**: a particle network turning
-on its own axis. Points of light joined by thin lines, crowding into a
-white-hot core the way the picture does — a few hundred points, some
-crowding the middle, some floating on the outer shell with a few
-strays beyond, and every point joined to its nearest neighbours.
+Beside the conversation stands the **orb**: a ball of violet plasma,
+with pale veins swirling through it, a hot white core, a bright rim
+and a bloom of light around the outside.
 
 It is **drawn, not photographed**. The picture it is based on is a
-photograph of a terminal, so using it as an image would have put the
-terminal's text and the mouse cursor in the corner of the page and left
-the orb dull and still. Drawing it means it is sharp at any size, it
-genuinely turns, and it takes the theme's colour: the points and links
-are read from the theme's accent, the core stays white-hot, and
-changing the theme repaints it.
+photograph of a rendered sphere, so using it as an image would have
+left the orb dull and still. Drawing it means it is sharp at any size
+and the veins actually flow.
+
+How it is made: a small buffer is filled pixel by pixel, and each
+pixel is displaced by a field of noise that is itself displaced by
+another field, so the veins swirl rather than merely wobble. The veins
+are where a sine crosses zero, which makes them thin and bright rather
+than broad and soft. The buffer is then scaled up and the smoothing
+does the rest; the rim and the bloom are drawn at full size on top,
+because they are sharp edges and scaling would blur them.
 
 The script is `assets/orb.js`, served at `/orb.js` as JavaScript, and
 the canvas is in the conversation pane. `prefers-reduced-motion` stops
-it turning and leaves it drawn once.
+it flowing and leaves it drawn once.
 
 | | |
 |---|---|
